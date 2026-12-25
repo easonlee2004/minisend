@@ -1,0 +1,11 @@
+# Local builds and test output
+/bin/
+/dist/
+*.exe
+*.test
+coverage.out
+
+# Local identity and partial transfers
+*.pem
+*.key
+*.part
