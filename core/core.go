@@ -97,6 +97,9 @@ func (e *Engine) client(pin string) *http.Client {
 	// for the lifetime of this client, including reconnects and cancellation.
 	var mu sync.Mutex
 	cfg := &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{e.cert}, InsecureSkipVerify: true,
+		// Dart advertises its own CA list. LocalSend expects the self-signed
+		// device certificate even though it has no matching issuer.
+		GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) { return &e.cert, nil },
 		VerifyConnection: func(cs tls.ConnectionState) error {
 			mu.Lock()
 			defer mu.Unlock()
