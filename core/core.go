@@ -165,7 +165,7 @@ func (m *meter) Write(b []byte) (int, error) {
 	m.done += int64(len(b))
 	if time.Since(m.last) > 200*time.Millisecond || m.done == m.total {
 		m.last = time.Now()
-		m.e.emit(Event{Kind: "progress", Bytes: m.done, Total: m.total, Elapsed: time.Since(m.start)})
+		m.e.emit(Event{Kind: "progress", Bytes: m.done, Total: m.total, Elapsed: max(time.Since(m.start), time.Microsecond)})
 	}
 	return len(b), nil
 }

@@ -56,6 +56,9 @@ func (e *Engine) arm(s *session) {
 }
 func ip(r *http.Request) string { host, _, _ := net.SplitHostPort(r.RemoteAddr); return host }
 func readJSON(w http.ResponseWriter, r *http.Request, v any) error {
+	rc := http.NewResponseController(w)
+	rc.SetReadDeadline(time.Now().Add(30 * time.Second))
+	defer rc.SetReadDeadline(time.Time{})
 	return json.NewDecoder(http.MaxBytesReader(w, r.Body, maxMeta)).Decode(v)
 }
 func reply(w http.ResponseWriter, v any) {
@@ -201,10 +204,10 @@ func (e *Engine) receive(s *session, f File, w http.ResponseWriter, r *http.Requ
 	buf := make([]byte, 64<<10)
 	var size int64
 	for {
+		rc.SetReadDeadline(time.Now().Add(90 * time.Second))
 		if s.ctx.Err() != nil {
 			return 409
 		}
-		rc.SetReadDeadline(time.Now().Add(90 * time.Second))
 		n, readErr := r.Body.Read(buf)
 		if int64(n) > f.Size-size {
 			return 400

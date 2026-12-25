@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -155,6 +156,12 @@ func checkFiles(t *testing.T, dir string) {
 	}
 }
 func TestTokenCancel(t *testing.T) {
+	for _, disconnect := range []bool{false, true} {
+		t.Run(fmt.Sprintf("disconnect=%v", disconnect), func(t *testing.T) { testInterrupted(t, disconnect) })
+	}
+}
+
+func testInterrupted(t *testing.T, disconnect bool) {
 	p := setup(t, "overwrite", true)
 	if err := os.WriteFile(filepath.Join(p.dir, "existing"), []byte("old"), 0600); err != nil {
 		t.Fatal(err)
@@ -208,6 +215,13 @@ func TestTokenCancel(t *testing.T) {
 		t.Fatalf("expected %d files", n)
 	}
 	waitFor(3)
+	if disconnect {
+		wr.CloseWithError(io.ErrUnexpectedEOF)
+		<-done
+		waitFor(2)
+		checkFiles(t, p.dir)
+		return
+	}
 	resp, err = c.Post(base+"cancel?sessionId="+g.SessionId, "", nil)
 	if err != nil || resp.StatusCode != 200 {
 		t.Fatal(resp, err)
@@ -217,4 +231,35 @@ func TestTokenCancel(t *testing.T) {
 	wr.Close()
 	<-done
 	checkFiles(t, p.dir)
+}
+
+type zeros struct{}
+
+func (zeros) Read(b []byte) (int, error) { clear(b); return len(b), nil }
+
+// Opt in to the disk-intensive check via MINISEND_LARGE=1.
+func TestStreaming(t *testing.T) {
+	if os.Getenv("MINISEND_LARGE") != "1" {
+		t.Skip("set MINISEND_LARGE=1")
+	}
+	for _, size := range []int64{16 << 20, 512 << 20} {
+		t.Run(fmt.Sprint(size), func(t *testing.T) {
+			p := setup(t, "rename", true)
+			f := source("large.bin", "")
+			f.Size = size
+			f.Open = func() (io.ReadCloser, error) { return io.NopCloser(io.LimitReader(zeros{}, size)), nil }
+			var before, after runtime.MemStats
+			runtime.GC()
+			runtime.ReadMemStats(&before)
+			if err := p.sender.Send(p.ctx, p.addr, []core.Source{f}); err != nil {
+				t.Fatal(err)
+			}
+			runtime.ReadMemStats(&after)
+			st, err := os.Stat(filepath.Join(p.dir, f.Name))
+			if err != nil || st.Size() != size {
+				t.Fatal(st, err)
+			}
+			t.Logf("transferred %d MiB, cumulative Go allocations %.2f MiB", size>>20, float64(after.TotalAlloc-before.TotalAlloc)/(1<<20))
+		})
+	}
 }
