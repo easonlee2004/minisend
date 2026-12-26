@@ -47,9 +47,11 @@ func (b *Bridge) Send(key string) error              { return b.c.Send(key) }
 func (b *Bridge) Decide(id string, ids []string, dir, policy string) error {
 	return b.c.Decide(id, ids, dir, policy)
 }
-func (b *Bridge) Cancel(id string)      { b.c.Cancel(id) }
-func (b *Bridge) Clear(index int) error { return b.c.Clear(index) }
-func (b *Bridge) Dismiss()              { b.c.Problem(nil) }
+func (b *Bridge) Cancel(id string)                           { b.c.Cancel(id) }
+func (b *Bridge) Clear(index int) error                      { return b.c.Clear(index) }
+func (b *Bridge) Dismiss()                                   { b.c.Problem(nil) }
+func (b *Bridge) Conflicts(id, dir string) ([]string, error) { return b.c.Conflicts(id, dir) }
+func (b *Bridge) OpenOffer(id string)                        { application.InvokeAsync(func() { b.openOffer(id) }) }
 func (b *Bridge) Folder() (string, error) {
 	return b.app.Dialog.OpenFile().CanChooseFiles(false).CanChooseDirectories(true).PromptForSingleSelection()
 }
@@ -271,7 +273,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	web, _ := fs.Sub(assets, "ui/dist")
+	web, _ := fs.Sub(assets, "ui/dist/app")
 	b := &Bridge{c: c, ns: notifications.New(), w: 960, h: 640}
 	ctx, stop := context.WithCancel(context.Background())
 	app := application.New(application.Options{Name: "MiniSend", Windows: application.WindowsOptions{DisableQuitOnLastWindowClosed: true}, Services: []application.Service{application.NewService(b), application.NewService(b.ns)}, Assets: application.AssetOptions{Handler: application.AssetFileServerFS(web)}, OnShutdown: func() { stop(); c.Close() }})
@@ -298,7 +300,7 @@ func main() {
 	tray.SetMenu(menu)
 	tray.OnClick(func() { application.InvokeAsync(b.show) })
 	b.show()
-	if err = c.Start(); err != nil {
+	if err = c.StartDesktop(); err != nil {
 		c.Problem(err)
 	}
 	go b.observe(ctx)

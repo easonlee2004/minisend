@@ -123,8 +123,39 @@ const target = computed(() =>
 );
 const batch = computed(() => s.value?.Items.filter((i) => i.Checked) ?? []);
 const sum = (items: Item[]) => items.reduce((n, i) => n + i.Size, 0);
+const existing = ref<string[]>([]),
+  checking = ref(false),
+  folderError = ref("");
+watch(dir, (path, _, cleanup) => {
+  if (!receive) return;
+  checking.value = true;
+  folderError.value = "";
+  let active = true;
+  const timer = setTimeout(async () => {
+    try {
+      const ids = await raw("Conflicts", receive, path);
+      if (active) existing.value = ids ?? [];
+    } catch (e) {
+      if (active) folderError.value = String(e);
+    } finally {
+      if (active) checking.value = false;
+    }
+  }, 180);
+  cleanup(() => {
+    active = false;
+    clearTimeout(timer);
+  });
+});
+const conflicts = computed(
+  () => accept.value.filter((id) => existing.value.includes(id)).length,
+);
 const accepted = computed(
-  () => s.value?.Offer?.Files.filter((f) => accept.value.includes(f.id)) ?? [],
+  () =>
+    s.value?.Offer?.Files.filter(
+      (f) =>
+        accept.value.includes(f.id) &&
+        (policy.value !== "skip" || !existing.value.includes(f.id)),
+    ) ?? [],
 );
 function size(n: number) {
   let i = 0;
@@ -188,7 +219,9 @@ watch(prefix, () => {
 });
 async function apply(k: keyof Config, val: unknown) {
   if (await run("Configure", { ...s.value!.Config, [k]: val }))
-    draft.value = { ...draft.value, [k]: val } as Config;
+    draft.value = { ...draft.value, [k]: s.value!.Config[k] } as Config;
+  else if (!["Name", "Dir", "Port"].includes(k))
+    draft.value = { ...draft.value, [k]: s.value!.Config[k] } as Config;
 }
 async function folder(temp: boolean) {
   const p = await run("Folder");
@@ -284,9 +317,11 @@ watch(
                   ? []
                   : s.Offer.Files.map((f) => f.id)
             "
-          />已选 {{ accept.length }} 项 ·
-          {{ size(accepted.reduce((n, i) => n + i.size, 0)) }}</label
+          />将接收 {{ accepted.length }} 项 ·
+          {{ size(accepted.reduce((n, i) => n + i.size, 0))
+          }}<small v-if="conflicts">{{ conflicts }} 项重名</small></label
         >
+        <small v-if="folderError" role="alert">{{ folderError }}</small>
         <div class="scroll">
           <label v-for="f in s.Offer.Files" :key="f.id" class="entry"
             ><input
@@ -315,11 +350,12 @@ watch(
             拒绝</button
           ><button
             class="primary"
-            :disabled="!accept.length"
+            :disabled="!accepted.length || checking || !!folderError"
             @click="
               policy === 'overwrite'
-                ? ask('同名文件将被覆盖，继续接收？', () =>
-                    run('Decide', receive, accept, dir, policy),
+                ? ask(
+                    '当前有 ' + conflicts + ' 项重名。允许覆盖同名文件？',
+                    () => run('Decide', receive, accept, dir, policy),
                   )
                 : run('Decide', receive, accept, dir, policy)
             "
@@ -582,6 +618,11 @@ watch(
               /><strong class="grow"
                 >{{ t.Direction === "send" ? "发送至" : "接收自" }}
                 {{ t.Peer }}</strong
+              ><button
+                v-if="s.Offer?.ID === t.ID"
+                @click="run('OpenOffer', t.ID)"
+              >
+                查看请求</button
               >{{ t.Result
               }}<button
                 @click="
@@ -630,8 +671,7 @@ watch(
             ><div v-if="cat === { Name: 0, Dir: 2, Port: 3 }[k]" class="entry">
               <strong class="grow">{{
                 { Name: "设备名称", Dir: "默认保存目录", Port: "监听端口" }[k]
-              }}</strong
-              ><input
+              }}</strong><input
                 v-if="k === 'Port'"
                 v-model.number="draft.Port"
                 type="number"

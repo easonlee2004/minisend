@@ -201,7 +201,7 @@ func (c *Controller) Send(key string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	s := &c.State
-	if s.Waiting || s.Send != nil || key == "" || s.Target != key || c.engine == nil {
+	if c.switching || s.Waiting || s.Send != nil || key == "" || s.Target != key || c.engine == nil {
 		return errors.New("无法发送，请重新确认")
 	}
 	var peer Peer
@@ -229,7 +229,9 @@ func (c *Controller) Send(key string) error {
 	t := &Task{ID: fmt.Sprintf("send-%d", time.Now().UnixNano()), Record: Record{Direction: "send", Peer: peer.Name, Count: len(items), Total: size, Result: "校验设备"}}
 	s.Send = t
 	c.changed()
+	c.sends.Add(1)
 	go func(e *core.Engine) {
+		defer c.sends.Done()
 		defer cancel()
 		err := transmit(ctx, e, peer, t.ID, items)
 		c.mu.Lock()
@@ -244,21 +246,31 @@ func (c *Controller) Send(key string) error {
 				result = "已取消"
 			} else {
 				s.Problem = err.Error()
+				if errors.Is(err, errOffline) {
+					if v := c.addresses[peer.Addr]; v.Key == peer.Key {
+						v.Online = false
+						c.addresses[peer.Addr] = v
+						c.rebuild()
+					}
+				}
 			}
 		}
 		c.finish(t, result)
 	}(c.engine)
 	return nil
 }
+
+var errOffline = errors.New("目标不可用，请重新确认")
+
 func transmit(ctx context.Context, e *core.Engine, p Peer, id string, items []Item) error {
 	probe, stop := context.WithTimeout(ctx, 3*time.Second)
 	defer stop()
 	d, err := e.Probe(probe, p.Addr)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %v", errOffline, err)
 	}
 	if normalize(d.Fingerprint) != p.Key {
-		return errors.New("目标身份已变化，请重新选择")
+		return fmt.Errorf("%w: 目标身份已变化，请重新选择", errOffline)
 	}
 	files := make([]core.Source, 0, len(items))
 	for _, it := range items {

@@ -17,10 +17,11 @@ func testController(t *testing.T) *Controller {
 	if err != nil {
 		t.Fatal(err)
 	}
-	l, err := net.Listen("tcp4", ":0")
+	l, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
+	c.localOnly = true
 	cfg := c.State.Config
 	cfg.Port = l.Addr().(*net.TCPAddr).Port
 	cfg.Dir = t.TempDir()

@@ -73,6 +73,9 @@ type Controller struct {
 	addresses  map[string]Peer
 	refresh    chan struct{}
 	serial     sync.Mutex
+	switching  bool
+	sends      sync.WaitGroup
+	localOnly  bool
 }
 
 func New(dir string) (*Controller, error) {
@@ -179,7 +182,7 @@ func (c *Controller) event(v core.Event) {
 		c.remember(v.Peer, v.Name, v.Fingerprint)
 		return
 	case "request":
-		if s.Waiting || s.Receive != nil {
+		if c.switching || s.Waiting || s.Receive != nil {
 			v.Reply <- false
 			return
 		}
@@ -277,6 +280,27 @@ func (c *Controller) Cancel(id string) {
 	}
 }
 func (c *Controller) Wait() { c.mu.Lock(); defer c.mu.Unlock(); c.State.Waiting = true; c.changed() }
+
+// StartDesktop lets the stock LocalSend client coexist on the first launch.
+// A user-configured port is never changed silently.
+func (c *Controller) StartDesktop() error {
+	err := c.Start()
+	if err == nil {
+		return nil
+	}
+	if _, stat := os.Stat(filepath.Join(c.dir, "settings.json")); !os.IsNotExist(stat) {
+		return err
+	}
+	l, fallback := net.Listen("tcp4", ":0")
+	if fallback != nil {
+		return err
+	}
+	cfg := c.Snapshot().Config
+	cfg.Port = l.Addr().(*net.TCPAddr).Port
+	c.start(cfg, l)
+	c.Problem(fmt.Errorf("默认端口不可用，本次监听 %d。可在设置中修改端口", cfg.Port))
+	return nil
+}
 func (c *Controller) Start() error {
 	cfg := c.Snapshot().Config
 	l, err := net.Listen("tcp4", fmt.Sprintf(":%d", cfg.Port))
@@ -303,7 +327,9 @@ func (c *Controller) start(cfg Config, l net.Listener) {
 			c.Problem(err)
 		}
 	}()
-	go c.discover(ctx, e)
+	if !c.localOnly {
+		go c.discover(ctx, e)
+	}
 }
 func (c *Controller) Close() {
 	c.mu.Lock()
@@ -312,6 +338,7 @@ func (c *Controller) Close() {
 		c.cancelSend()
 	}
 	c.mu.Unlock()
+	c.sends.Wait()
 	if stop != nil {
 		stop()
 		<-done
@@ -338,10 +365,15 @@ func (c *Controller) Configure(cfg Config) error {
 		tmp.Close()
 		os.Remove(tmp.Name())
 	}
+	c.mu.Lock()
 	restart := old.Config.Name != cfg.Name || old.Config.Port != cfg.Port || c.engine == nil
-	if restart && (old.Send != nil || old.Receive != nil) {
+	if restart && (c.State.Send != nil || c.State.Receive != nil) {
+		c.mu.Unlock()
 		return errors.New("请在传输结束后应用名称或端口")
 	}
+	c.switching = restart
+	c.mu.Unlock()
+	defer func() { c.mu.Lock(); c.switching = false; c.mu.Unlock() }()
 	var l net.Listener
 	var err error
 	if restart {
@@ -377,4 +409,34 @@ func (c *Controller) Configure(cfg Config) error {
 	return nil
 }
 
+// Conflicts inspects an existing destination without creating directories.
+func (c *Controller) Conflicts(id, dir string) ([]string, error) {
+	c.mu.Lock()
+	o := c.State.Offer
+	c.mu.Unlock()
+	if o == nil || o.ID != id {
+		return nil, errors.New("请求已失效")
+	}
+	if !filepath.IsAbs(dir) {
+		return nil, errors.New("请选择绝对路径")
+	}
+	root, err := os.OpenRoot(dir)
+	if os.IsNotExist(err) {
+		return []string{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	var ids []string
+	for _, file := range o.Files {
+		_, err := root.Lstat(filepath.FromSlash(file.Name))
+		if err == nil {
+			ids = append(ids, file.ID)
+		} else if !os.IsNotExist(err) {
+			return nil, err
+		}
+	}
+	return ids, nil
+}
 func (c *Controller) Version() uint64 { c.mu.Lock(); defer c.mu.Unlock(); return c.State.Version }
