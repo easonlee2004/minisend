@@ -376,3 +376,5 @@ func (c *Controller) Configure(cfg Config) error {
 	}
 	return nil
 }
+
+func (c *Controller) Version() uint64 { c.mu.Lock(); defer c.mu.Unlock(); return c.State.Version }
