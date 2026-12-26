@@ -48,7 +48,7 @@ func (b *Bridge) Decide(id string, ids []string, dir, policy string) error {
 	return b.c.Decide(id, ids, dir, policy)
 }
 func (b *Bridge) Cancel(id string)                           { b.c.Cancel(id) }
-func (b *Bridge) Clear(index int) error                      { return b.c.Clear(index) }
+func (b *Bridge) Clear(index int, when string) error         { return b.c.Clear(index, when) }
 func (b *Bridge) Dismiss()                                   { b.c.Problem(nil) }
 func (b *Bridge) Conflicts(id, dir string) ([]string, error) { return b.c.Conflicts(id, dir) }
 func (b *Bridge) OpenOffer(id string)                        { application.InvokeAsync(func() { b.openOffer(id) }) }
@@ -209,23 +209,16 @@ func (b *Bridge) exit() {
 	d.Show()
 }
 func (b *Bridge) observe(ctx context.Context) {
-	tick := time.NewTicker(200 * time.Millisecond)
-	defer tick.Stop()
-	var version uint64
+
 	last := ""
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-tick.C:
-		}
-		if v := b.c.Version(); v == version {
-			continue
-		} else {
-			version = v
+		case <-b.c.Updates():
 		}
 		s := b.c.Snapshot()
-		b.app.Event.Emit("changed", version)
+		b.app.Event.Emit("changed", s.Version)
 		if s.Waiting && s.Receive == nil && s.Send == nil {
 			application.InvokeAsync(b.exit)
 			return

@@ -95,7 +95,7 @@ func (c *Controller) discover(ctx context.Context, e *core.Engine) {
 				defer func() { <-slots }()
 				sub, stop := context.WithTimeout(ctx, 2500*time.Millisecond)
 				defer stop()
-				d, err := e.Probe(sub, v.Addr)
+				d, err := e.ProbePinned(sub, v.Addr, v.Key)
 				online := err == nil && normalize(d.Fingerprint) == v.Key
 				c.mu.Lock()
 				defer c.mu.Unlock()
@@ -127,6 +127,13 @@ func (c *Controller) Connect(addr string) error {
 	defer stop()
 	d, err := e.Probe(ctx, addr)
 	if err != nil {
+		return err
+	}
+	key := normalize(d.Fingerprint)
+	if len(key) != 64 {
+		return errors.New("无效的设备指纹")
+	}
+	if _, err = e.ProbePinned(ctx, addr, key); err != nil {
 		return err
 	}
 	if normalize(d.Fingerprint) == e.Identity().Fingerprint {
@@ -260,12 +267,12 @@ func (c *Controller) Send(key string) error {
 	return nil
 }
 
-var errOffline = errors.New("目标不可用，请重新确认")
+var errOffline = errors.New("目标离线或身份已变化，请重新确认")
 
 func transmit(ctx context.Context, e *core.Engine, p Peer, id string, items []Item) error {
 	probe, stop := context.WithTimeout(ctx, 3*time.Second)
 	defer stop()
-	d, err := e.Probe(probe, p.Addr)
+	d, err := e.ProbePinned(probe, p.Addr, p.Key)
 	if err != nil {
 		return fmt.Errorf("%w: %v", errOffline, err)
 	}

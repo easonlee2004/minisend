@@ -105,7 +105,7 @@ func TestDuplexSelection(t *testing.T) {
 	if err != nil || len(reopened.Snapshot().History) != 2 {
 		t.Fatal(err)
 	}
-	if err = reopened.Clear(-1); err != nil {
+	if err = reopened.Clear(-1, ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = os.Stat(filepath.Join(dest, "album", "first.txt")); err != nil {
@@ -151,5 +151,38 @@ func TestStaleProgress(t *testing.T) {
 	c.event(core.Event{Kind: "progress", TaskID: "old", Direction: "send", Bytes: 99})
 	if c.Snapshot().Send.Bytes != 0 {
 		t.Fatal("stale progress")
+	}
+}
+
+// Opt in only with a local LocalSend instance listening on its default port.
+// No file list or content is submitted.
+func TestLocalSendIdentity(t *testing.T) {
+	if os.Getenv("MINISEND_CHECK_LOCALSEND") != "1" {
+		t.Skip("requires local LocalSend")
+	}
+	c := testController(t)
+	if err := c.Connect("127.0.0.1:53317"); err != nil {
+		t.Fatal(err)
+	}
+	if peers := c.Snapshot().Peers; len(peers) != 1 || !peers[0].Online {
+		t.Fatal("peer not registered")
+	}
+}
+func TestRevisionGuard(t *testing.T) {
+	c := testController(t)
+	c.mu.Lock()
+	c.finish(&Task{Record: Record{Direction: "receive", Peer: "a"}}, "已完成")
+	c.mu.Unlock()
+	first := c.Snapshot().History[0].When.Format(time.RFC3339Nano)
+	if c.Clear(0, "stale") == nil {
+		t.Fatal("stale click deleted a newer record")
+	}
+	if err := c.Clear(0, first); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-c.Updates():
+	default:
+		t.Fatal("missing change event")
 	}
 }

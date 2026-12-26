@@ -62,6 +62,7 @@ type State struct {
 }
 type Controller struct {
 	mu         sync.Mutex
+	updates    chan struct{}
 	State      State
 	dir        string
 	cert       tls.Certificate
@@ -85,7 +86,7 @@ func New(dir string) (*Controller, error) {
 	}
 	name, _ := os.Hostname()
 	home, _ := os.UserHomeDir()
-	c := &Controller{dir: dir, cert: cert, addresses: map[string]Peer{}, refresh: make(chan struct{}, 1)}
+	c := &Controller{updates: make(chan struct{}, 1), dir: dir, cert: cert, addresses: map[string]Peer{}, refresh: make(chan struct{}, 1)}
 	c.State.Config = Config{Name: name, Port: core.Port, Dir: filepath.Join(home, "Downloads", "MiniSend"), Policy: "rename", Theme: "system", Notify: "both", View: "grid"}
 	for file, target := range map[string]any{"settings": &c.State.Config, "history": &c.State.History} {
 		b, err := os.ReadFile(filepath.Join(dir, file+".json"))
@@ -127,7 +128,16 @@ func (c *Controller) Snapshot() State {
 	s.Items = append([]Item{}, s.Items...)
 	return s
 }
-func (c *Controller) changed() { c.State.Version++ }
+
+// Updates coalesces changes until the desktop adapter reads the latest snapshot.
+func (c *Controller) Updates() <-chan struct{} { return c.updates }
+func (c *Controller) changed() {
+	c.State.Version++
+	select {
+	case c.updates <- struct{}{}:
+	default:
+	}
+}
 func (c *Controller) Problem(err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -137,13 +147,13 @@ func (c *Controller) Problem(err error) {
 	}
 	c.changed()
 }
-func (c *Controller) Clear(index int) error {
+func (c *Controller) Clear(index int, when string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	h := c.State.History
 	if index < 0 {
 		h = nil
-	} else if index < len(h) {
+	} else if index < len(h) && h[index].When.Format(time.RFC3339Nano) == when {
 		h = append(append([]Record{}, h[:index]...), h[index+1:]...)
 	} else {
 		return errors.New("记录已变化")
@@ -201,6 +211,8 @@ func (c *Controller) event(v core.Event) {
 	switch v.Kind {
 	case "error":
 		s.Problem = v.Name
+	case "waiting":
+		t.Result = "等待对方确认"
 	case "granted":
 		t.Count = v.Count
 		t.Total = v.Total
@@ -316,6 +328,7 @@ func (c *Controller) start(cfg Config, l net.Listener) {
 	done := make(chan struct{})
 	c.mu.Lock()
 	c.engine = e
+	c.switching = false
 	c.stop = cancel
 	c.served = done
 	c.State.Config = cfg
@@ -333,6 +346,7 @@ func (c *Controller) start(cfg Config, l net.Listener) {
 }
 func (c *Controller) Close() {
 	c.mu.Lock()
+	c.switching = true
 	stop, done := c.stop, c.served
 	if c.cancelSend != nil {
 		c.cancelSend()
@@ -439,4 +453,3 @@ func (c *Controller) Conflicts(id, dir string) ([]string, error) {
 	}
 	return ids, nil
 }
-func (c *Controller) Version() uint64 { c.mu.Lock(); defer c.mu.Unlock(); return c.State.Version }

@@ -23,7 +23,12 @@ func (e *Engine) found(host string, d Device) {
 	e.emit(Event{Kind: "device", Fingerprint: d.Fingerprint, Name: d.Alias, Peer: net.JoinHostPort(host, strconv.Itoa(d.Port))})
 }
 func (e *Engine) Probe(ctx context.Context, addr string) (Device, error) {
-	c := e.client("")
+	return e.ProbePinned(ctx, addr, "")
+}
+
+// ProbePinned verifies a previously discovered identity on the TLS connection.
+func (e *Engine) ProbePinned(ctx context.Context, addr, pin string) (Device, error) {
+	c := e.client(pin)
 	defer c.CloseIdleConnections()
 	var d Device
 	err := call(ctx, c, addr, "info", nil, -1, &d)

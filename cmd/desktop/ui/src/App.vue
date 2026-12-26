@@ -11,7 +11,6 @@ import {
   Plus,
   Monitor,
   Folder,
-  ChevronRight,
   Check,
   LayoutGrid,
   List,
@@ -582,7 +581,7 @@ watch(
           ><span class="grow" /><button
             v-if="history && s.History?.length"
             @click="
-              ask('清空历史记录？磁盘文件会保留。', () => run('Clear', -1))
+              ask('清空历史记录？磁盘文件会保留。', () => run('Clear', -1, ''))
             "
           >
             清空历史
@@ -602,7 +601,7 @@ watch(
                 · {{ size(r.Total) }}</small
               ></span
             >{{ r.Result
-            }}<button aria-label="移除记录" @click="run('Clear', i)">
+            }}<button aria-label="移除记录" @click="run('Clear', i, r.When)">
               <Trash2 />
             </button>
           </div>
