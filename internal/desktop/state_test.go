@@ -85,12 +85,8 @@ func TestDuplexSelection(t *testing.T) {
 		t.Fatal(err)
 	}
 	done := func(s State) bool { return s.Send == nil && s.Receive == nil }
-	if left := await(t, a, done).Items; len(left) != 1 || left[0].Name != "album/private.txt" {
-		t.Fatalf("expected only declined file, got %+v", left)
-	}
-	if left := await(t, b, done).Items; len(left) != 2 {
-		t.Fatalf("cancelled send lost items: %+v", left)
-	}
+	await(t, a, done)
+	await(t, b, done)
 	data, err := os.ReadFile(filepath.Join(dest, "album", "first.txt"))
 	if err != nil || string(data) != "first.txt" {
 		t.Fatal(err, string(data))
@@ -116,57 +112,6 @@ func TestDuplexSelection(t *testing.T) {
 		t.Fatal(err)
 	}
 }
-func TestSendRemovesOnlyAcknowledgedQueueEntries(t *testing.T) {
-	a, b := testController(t), testController(t)
-	addr := net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: b.Snapshot().Config.Port}
-	if err := a.Connect(addr.String()); err != nil {
-		t.Fatal(err)
-	}
-	dir := t.TempDir()
-	add := func(name string) string {
-		path := filepath.Join(dir, name)
-		if err := os.WriteFile(path, []byte(name), 0600); err != nil {
-			t.Fatal(err)
-		}
-		if err := a.Add([]string{path}, ""); err != nil {
-			t.Fatal(err)
-		}
-		return path
-	}
-	accept := func() []Item {
-		s := await(t, b, func(s State) bool { return s.Offer != nil })
-		var ids []string
-		for _, f := range s.Offer.Files {
-			ids = append(ids, f.ID)
-		}
-		if err := b.Decide(s.Offer.ID, ids, s.Config.Dir, "rename"); err != nil {
-			t.Fatal(err)
-		}
-		return await(t, a, func(s State) bool { return s.Send == nil }).Items
-	}
-	path := add("single.txt")
-	send(t, a, b)
-	if left := accept(); len(left) != 0 {
-		t.Fatalf("sent item still queued: %+v", left)
-	}
-	if data, err := os.ReadFile(path); err != nil || string(data) != "single.txt" {
-		t.Fatal("source changed", err)
-	}
-
-	add("sent.txt")
-	held := add("held.txt")
-	readded := add("again.txt")
-	a.Edit([]string{held}, "uncheck")
-	send(t, a, b)
-	a.Edit([]string{readded}, "remove")
-	add("again.txt")
-	add("new.txt")
-	left := accept()
-	if len(left) != 3 || left[0].Checked || left[0].Path != held || left[1].Path != readded || left[2].Name != "new.txt" {
-		t.Fatalf("unexpected queue: %+v", left)
-	}
-}
-
 func TestConfigurationAndIdentity(t *testing.T) {
 	c := testController(t)
 	cfg := c.Snapshot().Config
@@ -192,7 +137,7 @@ func TestConfigurationAndIdentity(t *testing.T) {
 	if err := os.WriteFile(f, []byte("test"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	err = transmit(t.Context(), c.engine, Peer{Addr: addr.String(), Key: strings.Repeat("0", 64)}, "x", []Item{{Path: f, Name: "pin.txt", Checked: true, Size: 4}}, make(map[string]uint64))
+	err = transmit(t.Context(), c.engine, Peer{Addr: addr.String(), Key: strings.Repeat("0", 64)}, "x", []Item{{Path: f, Name: "pin.txt", Checked: true, Size: 4}})
 	if err == nil || !strings.Contains(err.Error(), "身份") {
 		t.Fatal(err)
 	}

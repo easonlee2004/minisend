@@ -9,7 +9,6 @@ import (
 	"minisend/platform"
 	"net"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -163,7 +162,7 @@ func (c *Controller) Add(paths []string, key string) error {
 			return err
 		}
 		for _, f := range files {
-			items = append(items, Item{Path: filepath.Join(filepath.Dir(base), filepath.FromSlash(f.Name)), Name: f.Name, Size: f.Size, Checked: true})
+			items = append(items, Item{filepath.Join(filepath.Dir(base), filepath.FromSlash(f.Name)), f.Name, f.Size, true})
 		}
 	}
 	c.mu.Lock()
@@ -175,7 +174,6 @@ func (c *Controller) Add(paths []string, key string) error {
 	for _, it := range items {
 		p := strings.ToLower(it.Path)
 		if !seen[p] {
-			it.addedAt = c.State.Version + 1
 			c.State.Items = append(c.State.Items, it)
 			seen[p] = true
 		}
@@ -242,15 +240,9 @@ func (c *Controller) Send(key string) error {
 	go func(e *core.Engine) {
 		defer c.sends.Done()
 		defer cancel()
-		sent := make(map[string]uint64)
-		err := transmit(ctx, e, peer, t.ID, items, sent)
+		err := transmit(ctx, e, peer, t.ID, items)
 		c.mu.Lock()
 		defer c.mu.Unlock()
-		// Apply acknowledgements once, including successes before a later failure.
-		s.Items = slices.DeleteFunc(s.Items, func(it Item) bool {
-			version, ok := sent[it.Path]
-			return ok && version == it.addedAt
-		})
 		result := "已完成"
 		if t.Result == "已跳过" {
 			result = t.Result
@@ -277,7 +269,7 @@ func (c *Controller) Send(key string) error {
 
 var errOffline = errors.New("目标离线或身份已变化，请重新确认")
 
-func transmit(ctx context.Context, e *core.Engine, p Peer, id string, items []Item, sent map[string]uint64) error {
+func transmit(ctx context.Context, e *core.Engine, p Peer, id string, items []Item) error {
 	probe, stop := context.WithTimeout(ctx, 3*time.Second)
 	defer stop()
 	d, err := e.ProbePinned(probe, p.Addr, p.Key)
@@ -297,7 +289,6 @@ func transmit(ctx context.Context, e *core.Engine, p Peer, id string, items []It
 			return errors.New("文件已变化，请重新添加")
 		}
 		src[0].Name = it.Name
-		src[0].OnSent = func() { sent[it.Path] = it.addedAt }
 		files = append(files, src[0])
 	}
 	return e.SendTask(ctx, id, p.Addr, p.Key, files)

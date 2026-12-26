@@ -48,7 +48,6 @@ type Item struct {
 	Path, Name string
 	Size       int64
 	Checked    bool
-	addedAt    uint64 // Distinguishes a path removed and re-added during a send.
 }
 type State struct {
 	Version         uint64

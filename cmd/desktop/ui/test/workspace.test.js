@@ -46,19 +46,6 @@ it("retains the entire batch when navigating a subfolder", async () => {
   await wrapper.get("footer button").trigger("click");
   expect(runtime.ByName).toHaveBeenCalledWith("main.Bridge.Send", "k");
 });
-it("drops stale selection when returning after a successful send", async () => {
-  await open();
-  await wrapper.findAll(".item")[1].trigger("click");
-  await wrapper.get("footer button").trigger("click");
-  await flushPromises();
-  state.Items.pop();
-  state.Version++;
-  await update();
-  await wrapper.findAll("header button")[0].trigger("click");
-  expect(wrapper.text()).not.toContain("other.txt");
-  expect(wrapper.get(".toolbar button").element.disabled).toBe(true);
-  expect(wrapper.get("footer").text()).toContain("1 个文件");
-});
 it("blocks stale targets and waits for reconfirmation even after recovery", async () => {
   await open();
   for (const online of [false, true]) {
