@@ -97,6 +97,9 @@ async function sync() {
       accept.value = data.Offer?.Files.map((f) => f.id) ?? [];
     }
     s.value = data;
+    const currentPaths = new Set(data.Items.map((i) => i.Path));
+    for (const path of Object.keys(previews.value))
+      if (!currentPaths.has(path)) delete previews.value[path];
     if (!data.Items.some((it) => it.Name.startsWith(prefix.value)))
       prefix.value = "";
   } catch (e) {
@@ -246,7 +249,7 @@ function key(e: KeyboardEvent) {
     edit(visible.value, "check");
     selected.value = rows.value.map((r) => r.id);
   }
-  if (e.key === "Delete") remove();
+  if (e.key === "Delete" && !confirmAction.value) remove();
 }
 const preview = new IntersectionObserver((entries) =>
   entries.forEach(async (entry) => {
@@ -254,7 +257,8 @@ const preview = new IntersectionObserver((entries) =>
     if (!entry.isIntersecting || !path || path in previews.value) return;
     previews.value[path] = "";
     try {
-      previews.value[path] = await raw("Preview", path);
+      const img = await raw("Preview", path);
+      if (path in previews.value) previews.value[path] = img;
     } catch {}
   }),
 );

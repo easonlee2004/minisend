@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"embed"
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log"
 	"minisend/internal/desktop"
@@ -80,8 +82,13 @@ func (b *Bridge) Preview(path string) string {
 	}
 	for _, it := range b.c.Snapshot().Items {
 		if it.Path == path && it.Size <= 4<<20 {
-			data, err := os.ReadFile(path)
-			if err == nil {
+			file, err := os.Open(path)
+			if err != nil {
+				return ""
+			}
+			defer file.Close()
+			data, err := io.ReadAll(io.LimitReader(file, (4<<20)+1))
+			if err == nil && len(data) <= 4<<20 {
 				return "data:image/" + mime + ";base64," + base64.StdEncoding.EncodeToString(data)
 			}
 		}
@@ -266,10 +273,23 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	if _, err = assets.Open("ui/dist/app/index.html"); err != nil {
+		log.Fatal("Missing frontend. Run build-windows.ps1 before launching.")
+	}
 	web, _ := fs.Sub(assets, "ui/dist/app")
 	b := &Bridge{c: c, ns: notifications.New(), w: 960, h: 640}
 	ctx, stop := context.WithCancel(context.Background())
-	app := application.New(application.Options{Name: "MiniSend", Windows: application.WindowsOptions{DisableQuitOnLastWindowClosed: true}, Services: []application.Service{application.NewService(b), application.NewService(b.ns)}, Assets: application.AssetOptions{Handler: application.AssetFileServerFS(web)}, OnShutdown: func() { stop(); c.Close() }})
+	app := application.New(application.Options{
+		Name: "MiniSend",
+		SingleInstance: &application.SingleInstanceOptions{
+			UniqueID:               fmt.Sprintf("minisend.%x", sha256.Sum256([]byte(strings.ToLower(filepath.Clean(dir))))),
+			OnSecondInstanceLaunch: func(application.SecondInstanceData) { application.InvokeAsync(b.show) },
+		},
+		Windows:    application.WindowsOptions{DisableQuitOnLastWindowClosed: true},
+		Services:   []application.Service{application.NewService(b), application.NewService(b.ns)},
+		Assets:     application.AssetOptions{Handler: application.AssetFileServerFS(web)},
+		OnShutdown: func() { stop(); c.Close() },
+	})
 	b.app = app
 	b.ns.OnNotificationResponse(func(r notifications.NotificationResult) {
 		if r.Error == nil {
