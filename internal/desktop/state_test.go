@@ -115,7 +115,7 @@ func TestDuplexSelection(t *testing.T) {
 func TestConfigurationAndIdentity(t *testing.T) {
 	c := testController(t)
 	cfg := c.Snapshot().Config
-	l, err := net.Listen("tcp4", ":0")
+	l, err := c.listen(0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -184,5 +184,16 @@ func TestRevisionGuard(t *testing.T) {
 	case <-c.Updates():
 	default:
 		t.Fatal("missing change event")
+	}
+}
+func TestLoopbackOnly(t *testing.T) {
+	c := &Controller{localOnly: true}
+	l, err := c.listen(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	if !l.Addr().(*net.TCPAddr).IP.IsLoopback() {
+		t.Fatal("test listener escaped loopback")
 	}
 }

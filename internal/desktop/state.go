@@ -303,7 +303,7 @@ func (c *Controller) StartDesktop() error {
 	if _, stat := os.Stat(filepath.Join(c.dir, "settings.json")); !os.IsNotExist(stat) {
 		return err
 	}
-	l, fallback := net.Listen("tcp4", ":0")
+	l, fallback := c.listen(0)
 	if fallback != nil {
 		return err
 	}
@@ -313,9 +313,16 @@ func (c *Controller) StartDesktop() error {
 	c.Problem(fmt.Errorf("默认端口不可用，本次监听 %d。可在设置中修改端口", cfg.Port))
 	return nil
 }
+func (c *Controller) listen(port int) (net.Listener, error) {
+	host := ""
+	if c.localOnly {
+		host = "127.0.0.1"
+	}
+	return net.Listen("tcp4", fmt.Sprintf("%s:%d", host, port))
+}
 func (c *Controller) Start() error {
 	cfg := c.Snapshot().Config
-	l, err := net.Listen("tcp4", fmt.Sprintf(":%d", cfg.Port))
+	l, err := c.listen(cfg.Port)
 	if err != nil {
 		return err
 	}
@@ -394,7 +401,7 @@ func (c *Controller) Configure(cfg Config) error {
 		if old.Config.Port == cfg.Port {
 			c.Close()
 		}
-		l, err = net.Listen("tcp4", fmt.Sprintf(":%d", cfg.Port))
+		l, err = c.listen(cfg.Port)
 		if err != nil {
 			if old.Config.Port == cfg.Port {
 				_ = c.Start()
