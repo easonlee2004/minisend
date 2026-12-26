@@ -1,8 +1,42 @@
 # MiniSend
 
-MiniSend 是用 Go 编写的局域网文件传输工具。首版在 Windows 上通过命令行使用，支持 [LocalSend v2](https://github.com/localsend/protocol) 的 HTTPS 发现、注册和主动上传流程。与原版互传时，请启用加密并使用无需 PIN 的接收端。
+MiniSend 是用 Go 编写的局域网文件传输工具。Windows 提供桌面预览版与命令行版，支持 [LocalSend v2](https://github.com/localsend/protocol) 的 HTTPS 发现、注册和主动上传流程。与原版互传时，请启用加密并使用无需 PIN 的接收端。
 
-## 在 Windows 上运行
+## Windows 桌面预览版
+
+发布包中的 `MiniSend.exe` 可直接启动，需要 Windows WebView2 运行时。桌面端使用 Wails v3、Vue 3 和 TypeScript。CLI 可独立使用。两个程序共享默认设备身份，同时测试两个实例时请使用独立配置与不同监听端口。
+
+- **设备**　通过文件或文件夹选择器、拖放、资源管理器复制后按 Ctrl+V 添加。拖到设备只预选目标。勾选框决定发送内容，单击、Ctrl 或 Shift 高亮的行用于批量移除。进入子目录仍发送整批勾选文件。目标离线后保留清单，恢复后需要重新确认。
+- **接收**　默认弹窗与系统通知同时提醒。取消勾选可以排除文件，本次保存目录和重名策略不改变全局配置。若通知未显示，可在「传输 → 进行中」打开待处理请求。
+- **传输**　支持同时一发一收。历史只保存方向、设备名、结束时间、文件数、大小和结果。清空历史不会删除磁盘文件。
+- **设置**　名称、目录和端口需要点击应用。传输期间请在任务结束后再应用名称或端口。关闭默认隐藏到托盘，连续隐藏 5 分钟后释放主窗口。托盘可恢复、打开接收目录或退出。同一配置下重复启动会唤回已有窗口。
+
+默认目录为 `%USERPROFILE%\\Downloads\\MiniSend`，设置与摘要保存在 `%APPDATA%\\minisend` 下的 `settings.json` 与 `history.json`。环境变量 `MINISEND_CONFIG` 可以指定单独的桌面配置目录。未保存设置且默认端口无法监听时，桌面端会提示实际分配的端口。手动配置过的端口不会自动改写。
+
+### 从源码构建
+
+在 Windows 项目根目录执行下列命令。验证环境为 Go 1.27、Node.js 24、pnpm 11 和 WebView2。脚本安装锁定依赖，运行前端测试、类型检查、Go 测试及静态检查，再编译两个程序。直接运行 Go 构建之前要先生成前端资源。
+
+```powershell
+.\\build-windows.ps1
+.\\dist\\MiniSend.exe
+```
+
+### 桌面验证范围
+
+本机 GUI 与 MiniSend CLI 双向传输了 27 字节测试文件，校验 SHA-256 一致。检查了真实窗口导航时的尺寸、接收弹窗、文件选择、设备发现和历史摘要。发布版验证了启动、WebView2 加载、发现查询与二次启动。自动化测试覆盖双向任务、独立取消、选收、目录隔离、端口回滚、指纹变化、摘要持久化和组件交互。
+
+若本机原版 LocalSend 正在使用 53317，可执行只查询设备信息及核对证书的测试。此项不发送文件。
+
+```powershell
+$env:MINISEND_CHECK_LOCALSEND = "1"
+go test -count=1 -run TestLocalSendIdentity ./internal/desktop
+Remove-Item Env:MINISEND_CHECK_LOCALSEND
+```
+
+桌面端与原版的双向文件传输、跨机测试、多档 DPI、拖放与粘贴、系统通知激活、托盘释放恢复和性能仍需专项验收。目前仅为不超过 4 MiB 的 PNG、JPEG、WebP 提供图片预览，视频使用类型图标。CLI 既有互通记录见下文。
+
+## 在 Windows 上运行命令行版
 
 需要 Go 1.26 或更高版本。在项目根目录打开 PowerShell。
 
@@ -69,4 +103,4 @@ go test -count=1 -run TestStreaming -v ./core
 Remove-Item Env:MINISEND_LARGE
 ```
 
-已在同一台 Windows 电脑上使用 LocalSend 1.19.1（协议 v2.2）验证发现、直接查询、单文件双向传输和 SHA-256 一致性。多文件、嵌套目录、空文件、重名策略、拒收、非法路径、错误令牌、校验失败、取消、连接中断和大文件使用 MiniSend 本机回环测试。跨设备和手机端互通仍需实测。
+命令行版已在同一台 Windows 电脑上使用 LocalSend 1.19.1（协议 v2.2）验证发现、直接查询、单文件双向传输和 SHA-256 一致性。多文件、嵌套目录、空文件、重名策略、拒收、非法路径、错误令牌、校验失败、取消、连接中断和大文件使用 MiniSend 本机回环测试。跨设备和手机端互通仍需实测。
