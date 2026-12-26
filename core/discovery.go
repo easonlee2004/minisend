@@ -20,7 +20,7 @@ func (e *Engine) found(host string, d Device) {
 	if d.Port <= 0 || d.Port > 65535 {
 		d.Port = Port
 	}
-	e.emit(Event{Kind: "device", Name: d.Alias, Peer: net.JoinHostPort(host, strconv.Itoa(d.Port))})
+	e.emit(Event{Kind: "device", Fingerprint: d.Fingerprint, Name: d.Alias, Peer: net.JoinHostPort(host, strconv.Itoa(d.Port))})
 }
 func (e *Engine) Probe(ctx context.Context, addr string) (Device, error) {
 	c := e.client("")

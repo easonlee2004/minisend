@@ -62,14 +62,23 @@ type Storage interface {
 	Skip(string) (bool, error)
 	Create(string) (Pending, error)
 }
+
+// Decision scopes the selected file IDs and destination to one request.
+// Open is invoked only after approval. The engine owns the returned closer.
+type Decision struct {
+	IDs  map[string]bool
+	Open func() (Storage, io.Closer, error)
+}
 type Event struct {
-	Kind, Peer, Name string
-	Count            int
-	Bytes, Total     int64
-	Elapsed          time.Duration
-	Files            []File
-	Reply            chan<- bool
-	Done             <-chan struct{}
+	TaskID, Direction, Fingerprint, Alias string
+	Decide                                chan<- Decision
+	Kind, Peer, Name                      string
+	Count                                 int
+	Bytes, Total                          int64
+	Elapsed                               time.Duration
+	Files                                 []File
+	Reply                                 chan<- bool
+	Done                                  <-chan struct{}
 }
 type Engine struct {
 	self   Device
@@ -154,9 +163,10 @@ func call(ctx context.Context, c *http.Client, target, route string, body io.Rea
 
 type meter struct {
 	sync.Mutex
-	e           *Engine
-	start, last time.Time
-	done, total int64
+	task, direction string
+	e               *Engine
+	start, last     time.Time
+	done, total     int64
 }
 
 func (m *meter) Write(b []byte) (int, error) {
@@ -165,7 +175,7 @@ func (m *meter) Write(b []byte) (int, error) {
 	m.done += int64(len(b))
 	if time.Since(m.last) > 200*time.Millisecond || m.done == m.total {
 		m.last = time.Now()
-		m.e.emit(Event{Kind: "progress", Bytes: m.done, Total: m.total, Elapsed: max(time.Since(m.start), time.Microsecond)})
+		m.e.emit(Event{Kind: "progress", TaskID: m.task, Direction: m.direction, Bytes: m.done, Total: m.total, Elapsed: max(time.Since(m.start), time.Microsecond)})
 	}
 	return len(b), nil
 }

@@ -55,6 +55,12 @@ func Sources(paths []string) ([]core.Source, error) {
 	return result, nil
 }
 
+// ValidateOnly defers destination policy until the desktop user chooses a folder.
+type ValidateOnly struct{}
+
+func (ValidateOnly) Skip(name string) (bool, error)      { _, err := local(name); return false, err }
+func (ValidateOnly) Create(string) (core.Pending, error) { return nil, fs.ErrPermission }
+
 type Folder struct {
 	*os.Root
 	policy string

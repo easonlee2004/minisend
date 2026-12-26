@@ -15,6 +15,8 @@ import (
 )
 
 type session struct {
+	store          Storage
+	closer         io.Closer
 	peer           string
 	g              grant
 	files          map[string]File
@@ -25,6 +27,7 @@ type session struct {
 	running, count int
 }
 
+func (s *session) emit(v Event) { v.TaskID = s.g.ID; v.Direction = "receive"; s.m.e.emit(v) }
 func (e *Engine) finish(s *session, kind string) {
 	if e.active != s {
 		return
@@ -34,7 +37,10 @@ func (e *Engine) finish(s *session, kind string) {
 		s.timer.Stop()
 	}
 	s.stop()
-	e.emit(Event{Kind: kind, Count: s.count})
+	if s.closer != nil {
+		s.closer.Close()
+	}
+	s.emit(Event{Kind: kind, Count: s.count})
 }
 func (e *Engine) Cancel() {
 	e.mu.Lock()
@@ -76,7 +82,7 @@ func (e *Engine) prepare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx, stop := context.WithCancel(context.Background())
-	s := &session{ctx: ctx, stop: stop, peer: ip(r), files: o.Files, g: grant{id(), map[string]string{}}, m: &meter{e: e}}
+	s := &session{store: e.store, ctx: ctx, stop: stop, peer: ip(r), files: o.Files, g: grant{id(), map[string]string{}}, m: &meter{e: e}}
 	e.mu.Lock()
 	if e.active != nil {
 		e.mu.Unlock()
@@ -84,6 +90,7 @@ func (e *Engine) prepare(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(409)
 		return
 	}
+	s.m.task, s.m.direction = s.g.ID, "receive"
 	e.active = s
 	e.arm(s)
 	e.mu.Unlock()
@@ -118,8 +125,57 @@ func (e *Engine) prepare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	answer := make(chan bool, 1)
-	e.emit(Event{Kind: "request", Peer: o.Info.Alias + " @ " + s.peer, Files: names, Count: len(names), Total: s.m.total, Reply: answer, Done: ctx.Done()})
+	decide := make(chan Decision, 1)
+	s.emit(Event{Kind: "request", Alias: o.Info.Alias, Decide: decide, Peer: o.Info.Alias + " @ " + s.peer, Files: names, Count: len(names), Total: s.m.total, Reply: answer, Done: ctx.Done()})
+	var pendingCloser io.Closer
 	select {
+	case d := <-decide:
+		if len(d.IDs) == 0 || d.Open == nil {
+			w.WriteHeader(403)
+			return
+		}
+		dest, closer, err := d.Open()
+		if err != nil {
+			s.emit(Event{Kind: "error", Name: err.Error()})
+			w.WriteHeader(500)
+			return
+		}
+		defer func() {
+			if !accepted && closer != nil {
+				closer.Close()
+			}
+		}()
+		s.store = dest
+		s.m.total = 0
+		for k := range s.g.Tokens {
+			if !d.IDs[k] {
+				delete(s.g.Tokens, k)
+				continue
+			}
+			f := s.files[k]
+			skip, err := dest.Skip(f.Name)
+			if err != nil {
+				w.WriteHeader(400)
+				return
+			}
+			if skip {
+				delete(s.g.Tokens, k)
+				continue
+			}
+			s.m.total += f.Size
+		}
+		if len(s.g.Tokens) == 0 {
+			w.WriteHeader(204)
+			return
+		}
+		e.mu.Lock()
+		if e.active != s {
+			e.mu.Unlock()
+			w.WriteHeader(403)
+			return
+		}
+		pendingCloser = closer
+		e.mu.Unlock()
 	case ok := <-answer:
 		if !ok {
 			w.WriteHeader(403)
@@ -140,7 +196,9 @@ func (e *Engine) prepare(w http.ResponseWriter, r *http.Request) {
 	s.timer.Stop()
 	e.arm(s)
 	s.m.start = time.Now()
+	s.closer = pendingCloser
 	accepted = true
+	s.emit(Event{Kind: "granted", Count: len(s.g.Tokens), Total: s.m.total})
 	reply(w, s.g)
 }
 func (e *Engine) upload(w http.ResponseWriter, r *http.Request) {
@@ -148,7 +206,7 @@ func (e *Engine) upload(w http.ResponseWriter, r *http.Request) {
 	k := q.Get("fileId")
 	e.mu.Lock()
 	s := e.active
-	if s == nil || s.peer != ip(r) || q.Get("sessionId") != s.g.ID || q.Get("token") == "" || q.Get("token") != s.g.Tokens[k] {
+	if s == nil || s.m.start.IsZero() || s.peer != ip(r) || q.Get("sessionId") != s.g.ID || q.Get("token") == "" || q.Get("token") != s.g.Tokens[k] {
 		e.mu.Unlock()
 		w.WriteHeader(403)
 		return
@@ -180,13 +238,13 @@ func (e *Engine) receive(s *session, f File, w http.ResponseWriter, r *http.Requ
 	if r.ContentLength >= 0 && r.ContentLength != f.Size {
 		return 400
 	}
-	p, err := e.store.Create(f.Name)
+	p, err := s.store.Create(f.Name)
 	if err != nil {
-		e.emit(Event{Kind: "error", Name: err.Error()})
+		s.emit(Event{Kind: "error", Name: err.Error()})
 		return 500
 	}
 	defer p.Abort()
-	e.emit(Event{Kind: "receiving", Name: f.Name})
+	s.emit(Event{Kind: "receiving", Name: f.Name})
 	rc := http.NewResponseController(w)
 	done := make(chan struct{})
 	disarm := context.AfterFunc(s.ctx, func() { rc.SetReadDeadline(time.Now()); close(done) })
@@ -237,7 +295,7 @@ func (e *Engine) receive(s *session, f File, w http.ResponseWriter, r *http.Requ
 		return 409
 	}
 	if err = p.Commit(); err != nil {
-		e.emit(Event{Kind: "error", Name: err.Error()})
+		s.emit(Event{Kind: "error", Name: err.Error()})
 		return 500
 	}
 	return 200
