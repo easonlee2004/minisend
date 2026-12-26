@@ -80,6 +80,9 @@ func (e *Engine) SendTask(ctx context.Context, task, target, pin string, files [
 		if err != nil {
 			return err
 		}
+		if f.OnSent != nil {
+			f.OnSent()
+		}
 	}
 	emit(Event{Kind: "completed", Count: len(g.Tokens)})
 	return nil

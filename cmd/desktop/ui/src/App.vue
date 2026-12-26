@@ -102,6 +102,8 @@ async function sync() {
       if (!currentPaths.has(path)) delete previews.value[path];
     if (!data.Items.some((it) => it.Name.startsWith(prefix.value)))
       prefix.value = "";
+    const currentRows = new Set(rows.value.map((row) => row.id));
+    selected.value = selected.value.filter((id) => currentRows.has(id));
   } catch (e) {
     error.value = String(e);
   }

@@ -52,6 +52,8 @@ type grant struct {
 type Source struct {
 	File
 	Open func() (io.ReadCloser, error)
+	// OnSent runs synchronously only after the peer acknowledges this upload.
+	OnSent func()
 }
 type Pending interface {
 	io.Writer

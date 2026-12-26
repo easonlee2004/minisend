@@ -136,7 +136,14 @@ func TestBadUpload(t *testing.T) {
 	}
 	bad := source("existing", "new")
 	bad.SHA = strings.Repeat("0", 64)
-	err := p.sender.Send(p.ctx, p.addr, []core.Source{source("done", "ok"), bad})
+	good := source("done", "ok")
+	var confirmed []string
+	good.OnSent = func() { confirmed = append(confirmed, good.Name) }
+	bad.OnSent = func() { confirmed = append(confirmed, bad.Name) }
+	err := p.sender.Send(p.ctx, p.addr, []core.Source{good, bad})
+	if len(confirmed) != 1 || confirmed[0] != "done" {
+		t.Fatalf("wrong acknowledgements: %v", confirmed)
+	}
 	if err == nil || !strings.Contains(err.Error(), "422") {
 		t.Fatal(err)
 	}
