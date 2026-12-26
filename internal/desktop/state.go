@@ -1,0 +1,378 @@
+// Package desktop owns application state independently of any window.
+package desktop
+
+import (
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"minisend/core"
+	"minisend/platform"
+	"net"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+type Config struct {
+	Name, Dir, Policy, Theme, Notify, View string
+	Port                                   int
+	Exit                                   bool
+}
+type Record struct {
+	Direction, Peer, Result string
+	When                    time.Time
+	Count                   int
+	Total                   int64
+}
+type Task struct {
+	Record
+	ID, File string
+	Bytes    int64
+	Speed    float64
+}
+type Offer struct {
+	ID, Peer string
+	Files    []core.File
+}
+type Peer struct {
+	Key, Name, Addr string
+	Online          bool
+}
+type Item struct {
+	Path, Name string
+	Size       int64
+	Checked    bool
+}
+type State struct {
+	Version         uint64
+	Config          Config
+	History         []Record
+	Peers           []Peer
+	Target, Problem string
+	Items           []Item
+	Offer           *Offer
+	Send, Receive   *Task
+	Waiting         bool
+}
+type Controller struct {
+	mu         sync.Mutex
+	State      State
+	dir        string
+	cert       tls.Certificate
+	engine     *core.Engine
+	stop       context.CancelFunc
+	served     chan struct{}
+	cancelSend context.CancelFunc
+	decision   chan<- core.Decision
+	addresses  map[string]Peer
+	refresh    chan struct{}
+	serial     sync.Mutex
+}
+
+func New(dir string) (*Controller, error) {
+	cert, err := platform.Identity(dir)
+	if err != nil {
+		return nil, err
+	}
+	name, _ := os.Hostname()
+	home, _ := os.UserHomeDir()
+	c := &Controller{dir: dir, cert: cert, addresses: map[string]Peer{}, refresh: make(chan struct{}, 1)}
+	c.State.Config = Config{Name: name, Port: core.Port, Dir: filepath.Join(home, "Downloads", "MiniSend"), Policy: "rename", Theme: "system", Notify: "both", View: "grid"}
+	for file, target := range map[string]any{"settings": &c.State.Config, "history": &c.State.History} {
+		b, err := os.ReadFile(filepath.Join(dir, file+".json"))
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if err = json.Unmarshal(b, target); err != nil {
+			return nil, err
+		}
+	}
+	return c, nil
+}
+func (c *Controller) save(file string, v any) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	path := filepath.Join(c.dir, file+".json")
+	if err = os.WriteFile(path+".tmp", b, 0600); err != nil {
+		return err
+	}
+	return os.Rename(path+".tmp", path)
+}
+func (c *Controller) Snapshot() State {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	s := c.State
+	if s.Send != nil {
+		v := *s.Send
+		s.Send = &v
+	}
+	if s.Receive != nil {
+		v := *s.Receive
+		s.Receive = &v
+	}
+	s.Items = append([]Item{}, s.Items...)
+	return s
+}
+func (c *Controller) changed() { c.State.Version++ }
+func (c *Controller) Problem(err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.State.Problem = ""
+	if err != nil {
+		c.State.Problem = err.Error()
+	}
+	c.changed()
+}
+func (c *Controller) Clear(index int) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	h := c.State.History
+	if index < 0 {
+		h = nil
+	} else if index < len(h) {
+		h = append(append([]Record{}, h[:index]...), h[index+1:]...)
+	} else {
+		return errors.New("记录已变化")
+	}
+	if err := c.save("history", h); err != nil {
+		return err
+	}
+	c.State.History = h
+	c.changed()
+	return nil
+}
+func (c *Controller) finish(t *Task, result string) {
+	r := t.Record
+	r.When = time.Now()
+	r.Result = result
+	c.State.History = append([]Record{r}, c.State.History...)
+	if err := c.save("history", c.State.History); err != nil {
+		c.State.Problem = err.Error()
+	}
+	if r.Direction == "send" {
+		c.State.Send = nil
+		c.cancelSend = nil
+	} else {
+		c.State.Receive = nil
+		c.State.Offer = nil
+		c.decision = nil
+	}
+	c.changed()
+}
+func (c *Controller) event(v core.Event) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	s := &c.State
+	switch v.Kind {
+	case "device":
+		c.remember(v.Peer, v.Name, v.Fingerprint)
+		return
+	case "request":
+		if s.Waiting || s.Receive != nil {
+			v.Reply <- false
+			return
+		}
+		sort.Slice(v.Files, func(i, j int) bool { return v.Files[i].Name < v.Files[j].Name })
+		s.Offer = &Offer{v.TaskID, v.Peer, v.Files}
+		c.decision = v.Decide
+		s.Receive = &Task{ID: v.TaskID, Record: Record{Peer: v.Alias, Count: v.Count, Total: v.Total, Direction: "receive", Result: "等待确认"}}
+	}
+	t := s.Receive
+	if v.Direction == "send" {
+		t = s.Send
+	}
+	if t == nil || t.ID != v.TaskID {
+		return
+	}
+	switch v.Kind {
+	case "error":
+		s.Problem = v.Name
+	case "granted":
+		t.Count = v.Count
+		t.Total = v.Total
+		t.Result = "传输中"
+	case "progress":
+		t.Bytes = v.Bytes
+		t.Total = v.Total
+		t.Speed = float64(v.Bytes) / v.Elapsed.Seconds()
+	case "sending", "receiving":
+		t.File = v.Name
+		t.Result = "传输中"
+	case "completed", "timeout", "failed", "cancelled":
+		if v.Direction == "receive" {
+			result := map[string]string{"completed": "已完成", "failed": "失败", "timeout": "超时", "cancelled": "已取消"}[v.Kind]
+			if v.Kind != "completed" && v.Count > 0 {
+				result = "部分完成"
+			}
+			c.finish(t, result)
+		}
+	case "skipped":
+		t.Result = "已跳过"
+	}
+	c.changed()
+}
+func (c *Controller) Decide(id string, ids []string, dir, policy string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	s := &c.State
+	if s.Offer == nil || s.Offer.ID != id || c.decision == nil {
+		return errors.New("请求已失效")
+	}
+	d := core.Decision{IDs: map[string]bool{}}
+	for _, k := range ids {
+		d.IDs[k] = true
+	}
+	if len(ids) > 0 {
+		if !filepath.IsAbs(dir) {
+			return errors.New("请选择绝对路径")
+		}
+		f, err := platform.OpenFolder(dir, policy)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		for _, v := range s.Offer.Files {
+			if d.IDs[v.ID] {
+				skip, err := f.Skip(v.Name)
+				if err != nil {
+					return err
+				}
+				if skip {
+					delete(d.IDs, v.ID)
+				}
+			}
+		}
+		if len(d.IDs) == 0 {
+			return errors.New("没有可接收文件，请更改重名策略")
+		}
+		d.Open = func() (core.Storage, io.Closer, error) { f, err := platform.OpenFolder(dir, policy); return f, f, err }
+	}
+	c.decision <- d
+	c.decision = nil
+	s.Offer = nil
+	c.changed()
+	return nil
+}
+func (c *Controller) Cancel(id string) {
+	c.mu.Lock()
+	if c.State.Send != nil && c.State.Send.ID == id {
+		c.cancelSend()
+	}
+	e := c.engine
+	recv := c.State.Receive != nil && c.State.Receive.ID == id
+	c.mu.Unlock()
+	if recv {
+		e.CancelTask(id)
+	}
+}
+func (c *Controller) Wait() { c.mu.Lock(); defer c.mu.Unlock(); c.State.Waiting = true; c.changed() }
+func (c *Controller) Start() error {
+	cfg := c.Snapshot().Config
+	l, err := net.Listen("tcp4", fmt.Sprintf(":%d", cfg.Port))
+	if err != nil {
+		return err
+	}
+	c.start(cfg, l)
+	return nil
+}
+func (c *Controller) start(cfg Config, l net.Listener) {
+	ctx, cancel := context.WithCancel(context.Background())
+	e := core.New(cfg.Name, cfg.Port, c.cert, platform.ValidateOnly{}, c.event)
+	done := make(chan struct{})
+	c.mu.Lock()
+	c.engine = e
+	c.stop = cancel
+	c.served = done
+	c.State.Config = cfg
+	c.changed()
+	c.mu.Unlock()
+	go func() {
+		defer close(done)
+		if err := e.Serve(ctx, l); err != nil {
+			c.Problem(err)
+		}
+	}()
+	go c.discover(ctx, e)
+}
+func (c *Controller) Close() {
+	c.mu.Lock()
+	stop, done := c.stop, c.served
+	if c.cancelSend != nil {
+		c.cancelSend()
+	}
+	c.mu.Unlock()
+	if stop != nil {
+		stop()
+		<-done
+	}
+}
+func (c *Controller) Configure(cfg Config) error {
+	c.serial.Lock()
+	defer c.serial.Unlock()
+	cfg.Name = strings.TrimSpace(cfg.Name)
+	if cfg.Name == "" || cfg.Port < 1 || cfg.Port > 65535 || !filepath.IsAbs(cfg.Dir) {
+		return errors.New("请检查名称、目录和端口")
+	}
+	old := c.Snapshot()
+	if old.Config.Dir != cfg.Dir {
+		f, err := platform.OpenFolder(cfg.Dir, cfg.Policy)
+		if err != nil {
+			return err
+		}
+		f.Close()
+		tmp, err := os.CreateTemp(cfg.Dir, ".minisend-*")
+		if err != nil {
+			return err
+		}
+		tmp.Close()
+		os.Remove(tmp.Name())
+	}
+	restart := old.Config.Name != cfg.Name || old.Config.Port != cfg.Port || c.engine == nil
+	if restart && (old.Send != nil || old.Receive != nil) {
+		return errors.New("请在传输结束后应用名称或端口")
+	}
+	var l net.Listener
+	var err error
+	if restart {
+		if old.Config.Port == cfg.Port {
+			c.Close()
+		}
+		l, err = net.Listen("tcp4", fmt.Sprintf(":%d", cfg.Port))
+		if err != nil {
+			if old.Config.Port == cfg.Port {
+				_ = c.Start()
+			}
+			return err
+		}
+	}
+	if err = c.save("settings", cfg); err != nil {
+		if l != nil {
+			l.Close()
+			if old.Config.Port == cfg.Port {
+				_ = c.Start()
+			}
+		}
+		return err
+	}
+	if restart {
+		c.Close()
+		c.start(cfg, l)
+	} else {
+		c.mu.Lock()
+		c.State.Config = cfg
+		c.changed()
+		c.mu.Unlock()
+	}
+	return nil
+}

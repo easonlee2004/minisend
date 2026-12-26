@@ -42,10 +42,11 @@ func (e *Engine) finish(s *session, kind string) {
 	}
 	s.emit(Event{Kind: kind, Count: s.count})
 }
-func (e *Engine) Cancel() {
+func (e *Engine) Cancel() { e.CancelTask("") }
+func (e *Engine) CancelTask(task string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.active != nil {
+	if e.active != nil && (task == "" || e.active.g.ID == task) {
 		e.finish(e.active, "cancelled")
 	}
 }
