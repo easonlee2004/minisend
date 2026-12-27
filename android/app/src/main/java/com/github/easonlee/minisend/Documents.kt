@@ -48,7 +48,10 @@ internal fun ContentResolver.scan(uri: Uri, tree: Boolean): List<Source> {
         val (name, length) = checkNotNull(query(item, arrayOf(OpenableColumns.DISPLAY_NAME,
             OpenableColumns.SIZE), null, null, null)).use {
             check(it.moveToFirst()) { "文件不可用" }
-            safe(it.getString(0) ?: "file.bin") to if (it.isNull(1)) -1L else it.getLong(1)
+            val display = it.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            val size = it.getColumnIndex(OpenableColumns.SIZE)
+            val name = if (display < 0) null else it.getString(display)
+            safe(name ?: "file.bin") to if (size < 0 || it.isNull(size)) -1L else it.getLong(size)
         }
         val relative = prefix + name
         if (directory) {

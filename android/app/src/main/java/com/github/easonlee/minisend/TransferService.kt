@@ -198,18 +198,20 @@ internal class TransferModel(val service: TransferService, val scope: CoroutineS
     }
 
     fun reconfigure(name: String, number: Int) {
-        if (active.isNotEmpty() || restarting) { message="请在任务结束后修改"; return }
+        if (active.isNotEmpty() || offer != null || restarting) { message="请在任务结束后修改"; return }
         alias=name
         port=number
         start()
     }
 
-    fun clearDevices() { peers.clear(); selected=null }
+    private var networkEpoch = 0
+    fun clearDevices() { networkEpoch++; peers.clear(); selected=null }
     fun networkChanged() {
         clearDevices()
+        val epoch = networkEpoch
         scope.launch {
-            while (active.isNotEmpty() || restarting) delay(1000)
-            start()
+            while (epoch == networkEpoch && (active.isNotEmpty() || offer != null || restarting)) delay(1000)
+            if (epoch == networkEpoch) start()
         }
     }
 
@@ -219,17 +221,18 @@ internal class TransferModel(val service: TransferService, val scope: CoroutineS
         val endpoint = addr.trim().replace('：',':').replace('。','.').replace('．','.').let {
             if (':' in it) it else "$it:53317"
         }
-        if (!probing.add(endpoint)) return
+        val epoch = networkEpoch
+        if ((!choose && probing.size >= 32) || !probing.add(endpoint)) return
         scope.launch {
             try {
                 val d = withContext(Dispatchers.IO) { JSONObject(node.probe(endpoint,pin)) }
-                if (node != server) return@launch
+                if (node != server || epoch != networkEpoch) return@launch
                 val found = Peer(endpoint,d.getString("alias"),d.getString("fingerprint"),d.optString("deviceType"))
                 if (selected?.address == endpoint && selected?.pin != found.pin) selected=null
                 peers[endpoint] = found
                 if (choose) selected=found
             } catch (e: Exception) {
-                if (node == server && (choose || peers[endpoint]?.pin == pin)) {
+                if (node == server && epoch == networkEpoch && (choose || peers[endpoint]?.pin == pin)) {
                     peers.remove(endpoint)
                     if (selected?.address == endpoint) { selected=null; message="目标离线，请重新选择" }
                     else if (choose) message="无法连接，请检查 IP 和端口"
@@ -247,7 +250,12 @@ internal class TransferModel(val service: TransferService, val scope: CoroutineS
         tasks[t.id]=t.copy(state=result, ended=true)
         localCancels.remove(t.id)
         val date = java.text.DateFormat.getDateTimeInstance().format(java.util.Date())
-        history.add(0, (if (t.send) "发送到 " else "接收自 ") + t.peer + " · " + result +
+        val summary = when {
+            result.startsWith("发送失败 · ") -> "发送失败"
+            t.reason.isNotEmpty() && result == t.reason -> "传输失败"
+            else -> result
+        }
+        history.add(0, (if (t.send) "发送到 " else "接收自 ") + t.peer + " · " + summary +
             "\n$date · " + t.count + " 个文件 · " + formatSize(t.total))
         saveHistory()
         if (auto) scope.launch { delay(3000); tasks.remove(t.id) }
@@ -270,6 +278,7 @@ internal class TransferModel(val service: TransferService, val scope: CoroutineS
                 val f=list.getJSONObject(it)
                 f.getString("id") to Source(Uri.EMPTY, f.getString("fileName"),f.getLong("size"))
             }
+            notifications=service.getSystemService(NotificationManager::class.java).areNotificationsEnabled()
             offer=Offer(id,peer,offered,!TransferService.visible && !notifications)
             service.notifyRequest()
             return
@@ -324,14 +333,17 @@ internal class TransferModel(val service: TransferService, val scope: CoroutineS
         loading++
         scope.launch {
             try {
-                val entries=withContext(Dispatchers.IO) { uris.flatMap { service.contentResolver.scan(it,directory) } }
-                val names=files.map { it.path }.toMutableSet()
-                for (item in entries) {
-                    val path=uniquePath(item.path,names)
-                    names.add(path)
-                    val added=item.copy(path=path)
-                    files.add(added)
-                    checked[added]=true
+                val batches=withContext(Dispatchers.IO) { uris.map { service.contentResolver.scan(it,directory) } }
+                val roots=files.map { it.path.substringBefore('/') }.toMutableSet()
+                for (batch in batches) {
+                    val root=uniquePath(batch.first().path.substringBefore('/'),roots)
+                    roots.add(root)
+                    for (item in batch) {
+                        val path=if(directory) root+"/"+item.path.substringAfter('/') else root
+                        val added=item.copy(path=path)
+                        files.add(added)
+                        checked[added]=true
+                    }
                 }
             } catch (e: Exception) { message="添加失败 · "+e.message }
             finally { loading-- }

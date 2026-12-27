@@ -98,10 +98,11 @@ func (e *Engine) prepare(w http.ResponseWriter, r *http.Request) {
 	e.arm(s)
 	e.mu.Unlock()
 	accepted := false
+	outcome := "cancelled"
 	defer func() {
 		if !accepted {
 			e.mu.Lock()
-			e.finish(s, "cancelled")
+			e.finish(s, outcome)
 			e.mu.Unlock()
 		}
 	}()
@@ -158,6 +159,8 @@ func (e *Engine) prepare(w http.ResponseWriter, r *http.Request) {
 			f := s.files[k]
 			skip, err := dest.Skip(f.Name)
 			if err != nil {
+				outcome = "failed"
+				s.emit(Event{Kind: "error", Name: err.Error()})
 				w.WriteHeader(400)
 				return
 			}
@@ -168,6 +171,7 @@ func (e *Engine) prepare(w http.ResponseWriter, r *http.Request) {
 			s.m.total += f.Size
 		}
 		if len(s.g.Tokens) == 0 {
+			outcome = "skipped"
 			w.WriteHeader(204)
 			return
 		}
