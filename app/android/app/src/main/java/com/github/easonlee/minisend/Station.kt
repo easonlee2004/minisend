@@ -24,6 +24,7 @@ import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.state.ToggleableState
@@ -145,7 +146,6 @@ private val glyphs=mapOf(
     "mobile" to "M6 2H18V22H6ZM11 19H13",
     "transfer" to "M3 7H21L16 2M21 17H3L8 22",
     "settings" to "M3 6H12M16 6H21M3 12H7M11 12H21M3 18H14M18 18H21M13 4V8M9 10V14M16 16V20",
-    "send" to "M21 3L3 10L11 13L14 21ZM11 13L21 3",
     "相册" to "M3 4H21V20H3ZM3 16L9 10L14 15L17 12L21 16M16 8H17",
     "文件" to "M5 2H14L19 7V22H5ZM14 2V7H19M9 12H15M9 16H14",
     "文件夹" to "M2 5H10L13 8H22V20H2ZM2 10H22",
@@ -217,7 +217,12 @@ private val glyphs=mapOf(
     }
     val context=LocalContext.current
     Row(Modifier.fillMaxWidth().heightIn(min=62.dp),horizontalArrangement=gap,verticalAlignment=Alignment.CenterVertically) {
-        Box(Modifier.size(36.dp).background(blue,RoundedCornerShape(11.dp)),contentAlignment=Alignment.Center){Glyph("send",Color.White)}
+        Box(
+            Modifier.size(36.dp).background(blue,RoundedCornerShape(11.dp)),
+            contentAlignment=Alignment.Center
+        ) {
+            Image(painterResource(R.drawable.logo_mark), null, Modifier.size(24.dp))
+        }
         Text("MiniSend",Modifier.weight(1f),fontSize=21.sp,fontWeight=FontWeight.Bold)
         Info(m.alias,m.status,Modifier.widthIn(max=144.dp))
     }

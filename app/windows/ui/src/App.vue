@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { ref, computed, watch, onMounted, onUnmounted } from "vue";
 import { Call, Events } from "@wailsio/runtime";
+import logoMark from "../../../assets/img/logo-mark.png";
 import {
-  Send,
   ArrowDownToLine,
   ArrowUpFromLine,
   FilePlus2,
@@ -372,7 +372,7 @@ watch(
     <template v-else>
       <header>
         <strong
-          ><span class="logo"><Send /></span>MiniSend</strong
+          ><span class="logo"><img :src="logoMark" alt="" /></span>MiniSend</strong
         ><button
           v-for="(t, i) in tabs"
           :class="{ current: i === page }"
@@ -571,7 +571,7 @@ watch(
                 })
               "
             >
-              <Send />确认发送
+              <img class="send-mark" :src="logoMark" alt="" />确认发送
             </button>
           </footer>
         </section>
@@ -752,7 +752,7 @@ watch(
           >
           <p v-if="cat === 3">自动发现局域网设备 · HTTPS</p>
           <template v-if="cat === 4"
-            ><h2><Send /> MiniSend</h2>
+            ><h2><span class="logo"><img :src="logoMark" alt="" /></span> MiniSend</h2>
             <p>Windows 桌面预览版 · LocalSend v2</p>
             <small>github.com/easonlee2004/minisend</small></template
           >

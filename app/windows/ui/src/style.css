@@ -126,6 +126,13 @@ header b {
   padding: 6px;
   border-radius: 8px;
 }
+.logo img,
+.send-mark {
+  width: 17px;
+  height: 17px;
+  object-fit: contain;
+  flex: none;
+}
 .primary {
   min-height: 40px;
   padding: 9px 19px;
