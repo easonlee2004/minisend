@@ -84,7 +84,8 @@ class TransferModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     fun destination(addr: String, fingerprint: String) {
-        target = addr
+        // Chinese IMEs may substitute full-width punctuation in a typed endpoint.
+        target = addr.replace('：', ':').replace('。', '.').replace('．', '.')
         pin = fingerprint
     }
 
