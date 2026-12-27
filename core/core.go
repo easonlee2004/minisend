@@ -70,6 +70,7 @@ type Decision struct {
 	Open func() (Storage, io.Closer, error)
 }
 type Event struct {
+	Origin                                string
 	TaskID, Direction, Fingerprint, Alias string
 	Decide                                chan<- Decision
 	Kind, Peer, Name                      string
@@ -100,6 +101,7 @@ func New(name string, port int, cert tls.Certificate, store Storage, emit func(E
 	}
 	return &Engine{self: Device{Alias: name, Version: "2.2", Type: "desktop", Fingerprint: digest(cert.Certificate[0]), Port: port, Protocol: "https"}, cert: cert, store: store, emit: emit}
 }
+
 // NewMobile advertises the LocalSend mobile device type.
 func NewMobile(name string, port int, cert tls.Certificate, store Storage, emit func(Event)) *Engine {
 	e := New(name, port, cert, store, emit)

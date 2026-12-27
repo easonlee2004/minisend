@@ -15,6 +15,7 @@ import (
 )
 
 type session struct {
+	origin         string
 	store          Storage
 	closer         io.Closer
 	peer           string
@@ -40,13 +41,14 @@ func (e *Engine) finish(s *session, kind string) {
 	if s.closer != nil {
 		s.closer.Close()
 	}
-	s.emit(Event{Kind: kind, Count: s.count})
+	s.emit(Event{Kind: kind, Count: s.count, Origin: s.origin})
 }
 func (e *Engine) Cancel() { e.CancelTask("") }
 func (e *Engine) CancelTask(task string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.active != nil && (task == "" || e.active.g.ID == task) {
+		e.active.origin = "local"
 		e.finish(e.active, "cancelled")
 	}
 }
@@ -319,6 +321,7 @@ func (e *Engine) Serve(ctx context.Context, l net.Listener) error {
 		e.mu.Lock()
 		defer e.mu.Unlock()
 		if s := e.active; s != nil && s.peer == ip(r) && s.g.ID == r.URL.Query().Get("sessionId") {
+			s.origin = "remote"
 			e.finish(s, "cancelled")
 		} else {
 			w.WriteHeader(403)
