@@ -84,8 +84,7 @@ class TransferModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     fun destination(addr: String, fingerprint: String) {
-        // Chinese IMEs may substitute full-width punctuation in a typed endpoint.
-        target = addr.replace('：', ':').replace('。', '.').replace('．', '.')
+        target = addr
         pin = fingerprint
     }
 
@@ -161,7 +160,9 @@ class TransferModel(private val app: Application) : AndroidViewModel(app) {
         val uri = source ?: return
         val name = fileName ?: return
         val server = node ?: return
-        val addr = if (':' in target) target else "$target:53317"
+        // Avoid modifying the IME's composing region while the user is typing.
+        val endpoint = target.trim().replace('：', ':').replace('。', '.').replace('．', '.')
+        val addr = if (':' in endpoint) endpoint else "$endpoint:53317"
         val task = UUID.randomUUID().toString()
         sendId = task
         busy = true

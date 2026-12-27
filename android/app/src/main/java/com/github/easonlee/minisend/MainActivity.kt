@@ -11,6 +11,8 @@ import androidx.activity.result.contract.ActivityResultContracts.*
 import androidx.activity.viewModels
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -75,7 +77,8 @@ private fun Panel(m: TransferModel) {
             Text(peer.first + " · " + addr)
         }
     }
-    OutlinedTextField(m.target, { m.destination(it.trim(), "") }, singleLine = true,
+    OutlinedTextField(m.target, { m.destination(it, "") }, singleLine = true,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii),
         label = { Text("IPv4 地址，默认端口 53317") }, enabled = !m.busy)
     OutlinedButton(onClick = { picker.launch(arrayOf("*/*")) }, enabled = !m.busy) {
         Text(m.fileName ?: "选择文件")
