@@ -4,6 +4,8 @@ MiniSend 是用 Go 编写的局域网文件传输工具。Windows 提供桌面�
 
 ## 项目结构
 
+项目图标位于 `app/assets/img/`。Windows 使用 `app/windows/icon.rc` 生成的 `icon_windows_amd64.syso` 嵌入程序图标，并使用 `app/windows/icon.png` 显示托盘图标。更新图标时，在 `app/windows/` 执行 `windres -i icon.rc -o icon_windows_amd64.syso -O coff`，同步更新 Android 的启动器资源。
+
 平台工程按 [LocalSend 的 app 目录](https://github.com/localsend/localsend/tree/main/app) 并列组织。Windows 与 Android 使用各自的界面框架，共享 Go 传输实现。
 
 | 目录 | 职责 |

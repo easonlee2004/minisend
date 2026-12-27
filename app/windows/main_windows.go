@@ -28,6 +28,9 @@ import (
 //go:embed all:ui/dist
 var assets embed.FS
 
+//go:embed icon.png
+var appIcon []byte
+
 type Bridge struct {
 	c           *desktop.Controller
 	app         *application.App
@@ -281,6 +284,7 @@ func main() {
 	ctx, stop := context.WithCancel(context.Background())
 	app := application.New(application.Options{
 		Name: "MiniSend",
+		Icon: appIcon,
 		SingleInstance: &application.SingleInstanceOptions{
 			UniqueID:               fmt.Sprintf("minisend.%x", sha256.Sum256([]byte(strings.ToLower(filepath.Clean(dir))))),
 			OnSecondInstanceLaunch: func(application.SecondInstanceData) { application.InvokeAsync(b.show) },
@@ -297,6 +301,7 @@ func main() {
 		}
 	})
 	tray := app.SystemTray.New()
+	tray.SetIcon(appIcon)
 	tray.SetTooltip("MiniSend")
 	menu := app.NewMenu()
 	menu.Add("打开主窗口").OnClick(func(*application.Context) { application.InvokeAsync(b.show) })
