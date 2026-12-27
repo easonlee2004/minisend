@@ -100,6 +100,13 @@ func New(name string, port int, cert tls.Certificate, store Storage, emit func(E
 	}
 	return &Engine{self: Device{Alias: name, Version: "2.2", Type: "desktop", Fingerprint: digest(cert.Certificate[0]), Port: port, Protocol: "https"}, cert: cert, store: store, emit: emit}
 }
+// NewMobile advertises the LocalSend mobile device type.
+func NewMobile(name string, port int, cert tls.Certificate, store Storage, emit func(Event)) *Engine {
+	e := New(name, port, cert, store, emit)
+	e.self.Type = "mobile"
+	return e
+}
+
 func (e *Engine) Identity() Device { return e.self }
 func (e *Engine) client(pin string) *http.Client {
 	// LocalSend peers use self-signed certificates. Pin the leaf on first use
