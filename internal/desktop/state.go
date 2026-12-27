@@ -233,7 +233,11 @@ func (c *Controller) event(v core.Event) {
 			c.finish(t, result)
 		}
 	case "skipped":
-		t.Result = "已跳过"
+		if v.Direction == "receive" {
+			c.finish(t, "已跳过")
+		} else {
+			t.Result = "已跳过"
+		}
 	}
 	c.changed()
 }

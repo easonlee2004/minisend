@@ -145,6 +145,16 @@ func TestConfigurationAndIdentity(t *testing.T) {
 		t.Fatal("unexpected offer")
 	}
 }
+func TestSkippedReceiveReleasesSlot(t *testing.T) {
+	c := testController(t)
+	c.event(core.Event{Kind: "request", TaskID: "skip", Direction: "receive"})
+	c.event(core.Event{Kind: "skipped", TaskID: "skip", Direction: "receive"})
+	s := c.Snapshot()
+	if s.Receive != nil || s.Offer != nil || len(s.History) != 1 || s.History[0].Result != "已跳过" {
+		t.Fatal("skipped receive was not finalized")
+	}
+}
+
 func TestStaleProgress(t *testing.T) {
 	c := &Controller{}
 	c.State.Send = &Task{ID: "new"}
