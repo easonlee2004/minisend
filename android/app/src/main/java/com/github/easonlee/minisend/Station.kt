@@ -18,14 +18,22 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.*
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import androidx.compose.ui.window.DialogProperties
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.net.NetworkInterface
 
 private val blue=Color(0xff0966ba)
@@ -36,6 +44,14 @@ private val colors @Composable get()=MaterialTheme.colorScheme
 @Composable
 internal fun Station(m: TransferModel) {
     val dark=m.theme==2 || m.theme==0 && isSystemInDarkTheme()
+    val view=LocalView.current
+    SideEffect {
+        val window=(view.context as? android.app.Activity)?.window
+        if(window!=null) androidx.core.view.WindowCompat.getInsetsController(window,view).apply {
+            isAppearanceLightStatusBars=!dark
+            isAppearanceLightNavigationBars=!dark
+        }
+    }
     val palette=if (dark) darkColorScheme(primary=Color(0xff93cbff),surface=Color(0xff202c37),
         background=Color(0xff18212d),primaryContainer=Color(0xff173b61),onSurface=Color(0xffeff6fe),
         onBackground=Color(0xffeff6fe),onSurfaceVariant=Color(0xffb1c2d0))
@@ -54,9 +70,11 @@ internal fun Station(m: TransferModel) {
         Scaffold(snackbarHost={ SnackbarHost(snack) },bottomBar={
             if (!m.checklist) NavigationBar(containerColor=colors.surface) {
                 listOf("设备","传输","设置").forEachIndexed { i,label ->
-                    NavigationBarItem(selected=m.page==i,onClick={ m.page=i },icon={
+                    NavigationBarItem(selected=m.page==i,onClick={ m.page=i },
+                        colors=NavigationBarItemDefaults.colors(indicatorColor=colors.primaryContainer,
+                            selectedIconColor=colors.primary,selectedTextColor=colors.primary),icon={
                         BadgedBox(badge={ if(i==1 && m.active.isNotEmpty()) Badge { Text(m.active.size.toString()) } }) {
-                            Text(listOf("▣","⇅","⚙")[i],fontSize=21.sp)
+                            Glyph(listOf("desktop","transfer","settings")[i],LocalContentColor.current)
                         }
                     },label={ Text(label) })
                 }
@@ -122,11 +140,47 @@ private fun sizeOf(items:List<Source>) = if(items.any { it.size<0 }) "大小待�
 private fun groups(m:TransferModel,path:String="") = m.files.filter { it.path.startsWith(path) }
     .groupBy { it.path.removePrefix(path).substringBefore('/') }
 
-@Composable private fun Mark(name:String,folder:Boolean=false) {
+private val glyphs=mapOf(
+    "desktop" to "M3 4H21V17H3ZM12 17V21M8 21H16",
+    "mobile" to "M6 2H18V22H6ZM11 19H13",
+    "transfer" to "M3 7H21L16 2M21 17H3L8 22",
+    "settings" to "M3 6H12M16 6H21M3 12H7M11 12H21M3 18H14M18 18H21M13 4V8M9 10V14M16 16V20",
+    "send" to "M21 3L3 10L11 13L14 21ZM11 13L21 3",
+    "相册" to "M3 4H21V20H3ZM3 16L9 10L14 15L17 12L21 16M16 8H17",
+    "文件" to "M5 2H14L19 7V22H5ZM14 2V7H19M9 12H15M9 16H14",
+    "文件夹" to "M2 5H10L13 8H22V20H2ZM2 10H22",
+    "剪贴板" to "M8 5H5V21H19V5H16M8 3H16V7H8ZM9 12H15M9 16H14"
+)
+
+@Composable private fun Glyph(key:String,tint:Color=colors.primary) {
+    val path=remember(key){PathParser().parsePathString(glyphs[key]?:glyphs.getValue("desktop")).toPath()}
+    Canvas(Modifier.size(24.dp)) {
+        scale(size.width/24f,pivot=Offset.Zero) { drawPath(path,tint,style=Stroke(1.8f)) }
+    }
+}
+
+@Composable private fun Mark(name:String,folder:Boolean=false,uri:Uri?=null) {
+    val resolver=LocalContext.current.contentResolver
+    val image by produceState<android.graphics.Bitmap?>(null,uri) {
+        value=null
+        if(uri!=null && !folder && android.os.Build.VERSION.SDK_INT>=29) {
+            value=withContext(Dispatchers.IO) {
+                runCatching {
+                    if(resolver.getType(uri)?.startsWith("image/")==true)
+                        resolver.loadThumbnail(uri,android.util.Size(180,180),null) else null
+                }.getOrNull()
+            }
+        }
+    }
+    image?.let {
+        Image(it.asImageBitmap(),null,Modifier.size(44.dp).clip(RoundedCornerShape(10.dp)),contentScale=ContentScale.Crop)
+        return
+    }
     val label=if(folder)"目录" else name.substringAfterLast('.', "文件").uppercase().take(4)
     Surface(shape=RoundedCornerShape(10.dp),color=if(folder)Color(0xffffe6b6) else colors.primaryContainer) {
         Box(Modifier.size(44.dp),contentAlignment=Alignment.Center) {
-            Text(label,color=if(folder)Color(0xff885208) else colors.primary,fontSize=12.sp,fontWeight=FontWeight.Bold)
+            if(folder)Glyph("文件夹",Color(0xff885208))
+            else Text(label,color=colors.primary,fontSize=12.sp,fontWeight=FontWeight.Bold)
         }
     }
 }
@@ -162,7 +216,11 @@ private fun groups(m:TransferModel,path:String="") = m.files.filter { it.path.st
         if(uri!=null){keep(uri);m.add(listOf(uri),true)}
     }
     val context=LocalContext.current
-    Heading("MiniSend") { Info(m.alias,m.status,Modifier.widthIn(max=165.dp)) }
+    Row(Modifier.fillMaxWidth().heightIn(min=62.dp),horizontalArrangement=gap,verticalAlignment=Alignment.CenterVertically) {
+        Box(Modifier.size(36.dp).background(blue,RoundedCornerShape(11.dp)),contentAlignment=Alignment.Center){Glyph("send",Color.White)}
+        Text("MiniSend",Modifier.weight(1f),fontSize=21.sp,fontWeight=FontWeight.Bold)
+        Info(m.alias,m.status,Modifier.widthIn(max=144.dp))
+    }
     if(!m.notifications) TextButton(onClick={
         context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
             .putExtra(Settings.EXTRA_APP_PACKAGE,context.packageName))
@@ -184,7 +242,7 @@ private fun groups(m:TransferModel,path:String="") = m.files.filter { it.path.st
                 val folder=files.first().path!=name
                 Surface(shape=rounded,modifier=Modifier.width(114.dp).fillMaxHeight(),onClick={m.checklist=true}) {
                     Column(Modifier.padding(10.dp),verticalArrangement=Arrangement.SpaceEvenly) {
-                        Mark(name,folder)
+                        Mark(name,folder,files.first().uri)
                         Info(name,if(folder)"已选 "+selected.size+"/"+files.size else sizeOf(files))
                     }
                 }
@@ -202,7 +260,7 @@ private fun groups(m:TransferModel,path:String="") = m.files.filter { it.path.st
                 color=if(selected)colors.primaryContainer else colors.surface,
                 border=if(selected) BorderStroke(1.dp,blue) else null) {
                 Row(Modifier.fillMaxWidth().padding(14.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=gap) {
-                    Text("▣",fontSize=24.sp,color=colors.primary)
+                    Glyph(device.type)
                     Info(device.name,device.address,Modifier.weight(1f))
                     if(selected) Text("✓",color=colors.primary,fontWeight=FontWeight.Bold)
                 }
@@ -230,7 +288,11 @@ private fun groups(m:TransferModel,path:String="") = m.files.filter { it.path.st
                                 }
                             }
                         },shape=rounded,color=colors.primaryContainer) {
-                            Box(contentAlignment=Alignment.Center){Text(title,fontWeight=FontWeight.Medium)}
+                            Column(horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center){
+                                Glyph(title)
+                                Spacer(Modifier.height(6.dp))
+                                Text(title,fontWeight=FontWeight.Medium)
+                            }
                         }
                     }
                 }
@@ -297,13 +359,13 @@ private fun groups(m:TransferModel,path:String="") = m.files.filter { it.path.st
                 },onLongClick={managing=true;mark(name)}),shape=rounded) {
                     if(m.grid) Column(Modifier.padding(12.dp),verticalArrangement=gap) {
                         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
-                            Mark(name,dir)
+                            Mark(name,dir,files.first().uri)
                             TriStateCheckbox(check,onClick={select()})
                         }
                         Info(name,detail)
                     } else Row(Modifier.padding(8.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=gap) {
                         TriStateCheckbox(check,onClick={select()})
-                        Mark(name,dir)
+                        Mark(name,dir,files.first().uri)
                         Info(name,detail,Modifier.weight(1f))
                         if(dir&&!managing) Text("›",fontSize=24.sp)
                     }

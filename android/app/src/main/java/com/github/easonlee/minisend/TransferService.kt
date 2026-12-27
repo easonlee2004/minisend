@@ -101,7 +101,7 @@ class TransferService : Service() {
     }
 }
 
-internal data class Peer(val address: String, val name: String, val pin: String)
+internal data class Peer(val address: String, val name: String, val pin: String, val type:String)
 internal data class Offer(val id: String, val peer: String, val files: List<Pair<String,Source>>, val silent: Boolean)
 internal data class Task(val id: String, val send: Boolean, val peer: String, val count: Int,
     val total: Long, val state: String, val bytes: Long = 0, val ms: Long = 0,
@@ -224,7 +224,7 @@ internal class TransferModel(val service: TransferService, val scope: CoroutineS
             try {
                 val d = withContext(Dispatchers.IO) { JSONObject(node.probe(endpoint,pin)) }
                 if (node != server) return@launch
-                val found = Peer(endpoint,d.getString("alias"),d.getString("fingerprint"))
+                val found = Peer(endpoint,d.getString("alias"),d.getString("fingerprint"),d.optString("deviceType"))
                 if (selected?.address == endpoint && selected?.pin != found.pin) selected=null
                 peers[endpoint] = found
                 if (choose) selected=found
