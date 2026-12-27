@@ -53,7 +53,7 @@ func Identity(dir string) (tls.Certificate, error) {
 	if closeErr != nil {
 		return empty, closeErr
 	}
-	if err = os.Link(tmp.Name(), path); os.IsExist(err) {
+	if err = publishIdentity(tmp.Name(), path); os.IsExist(err) {
 		return tls.LoadX509KeyPair(path, path)
 	} else if err != nil {
 		return empty, err

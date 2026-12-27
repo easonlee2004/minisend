@@ -160,9 +160,9 @@ func (p *partial) Commit() error {
 		ext = ""
 	}
 	target := p.name
-	// Linking publishes a complete file without replacing a concurrent writer.
+	// Publish a complete file without replacing a concurrent writer.
 	for i := 1; ; i++ {
-		err := p.parent.Link(p.temp, target)
+		err := publishFile(p.parent, p.temp, target)
 		if !os.IsExist(err) {
 			return err
 		}
