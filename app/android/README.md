@@ -16,13 +16,13 @@
 ```powershell
 $env:JAVA_HOME = 'E:\Dev\Android Studio\jbr'
 $env:ANDROID_HOME = "$env:LOCALAPPDATA\Android\Sdk"
-./android/build-core.ps1
-Set-Location android
+./app/android/build-core.ps1
+Push-Location app/android
 ./gradlew.bat :app:assembleDebug :app:assembleDebugAndroidTest :app:testDebugUnitTest :app:lintDebug
-Set-Location ..
+Pop-Location
 ```
 
-首次打开工程前以及 Go 源码发生变化后需要运行 build-core.ps1。独立模块 mobile/go.mod 锁定 gomobile 和 gobind 到 v0.0.0-20261210021432-8278c22f72ca。生成的 app/libs/minisend.aar 包含 arm64-v8a、x86_64。AAR、源码包、本机配置及 APK 均不入库。调试包位于 android/app/build/outputs/apk/debug/app-debug.apk。
+首次打开工程前以及 Go 源码发生变化后需要运行 build-core.ps1。独立模块 app/android/mobile/go.mod 锁定 gomobile 和 gobind 到 v0.0.0-20261210021432-8278c22f72ca。生成的 app/libs/minisend.aar 包含 arm64-v8a、x86_64。AAR、源码包、本机配置及 APK 均不入库。调试包位于 app/android/app/build/outputs/apk/debug/app-debug.apk。
 
 ## 桥接与存储
 
@@ -38,12 +38,12 @@ Set-Location ..
 ```powershell
 adb devices
 $serial = 'emulator-5554'
-adb -s $serial install -r -g android/app/build/outputs/apk/debug/app-debug.apk
-adb -s $serial install -r android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+adb -s $serial install -r -g app/android/app/build/outputs/apk/debug/app-debug.apk
+adb -s $serial install -r app/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 $pkg = 'com.github.easonlee.minisend'
 adb -s $serial shell am instrument -w "$pkg.test/androidx.test.runner.AndroidJUnitRunner"
 go test ./...
-Push-Location mobile
+Push-Location app/android/mobile
 $env:MINISEND_EMULATOR = $serial
 go test -count=1 -v ./...
 Pop-Location

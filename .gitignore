@@ -9,6 +9,3 @@ coverage.out
 *.pem
 *.key
 *.part
-
-/cmd/desktop/ui/node_modules/
-/cmd/desktop/ui/dist/

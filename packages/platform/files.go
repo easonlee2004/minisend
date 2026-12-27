@@ -7,7 +7,7 @@ import (
 	"io"
 	"io/fs"
 	"mime"
-	"minisend/core"
+	"minisend/packages/core"
 	"os"
 	"path/filepath"
 	"strings"

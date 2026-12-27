@@ -2,6 +2,20 @@
 
 MiniSend 是用 Go 编写的局域网文件传输工具。Windows 提供桌面预览版与命令行版，支持 [LocalSend v2](https://github.com/localsend/protocol) 的 HTTPS 发现、注册和主动上传流程。与原版互传时，请启用加密并使用无需 PIN 的接收端。
 
+## 项目结构
+
+平台工程按 [LocalSend 的 app 目录](https://github.com/localsend/localsend/tree/main/app) 并列组织。Windows 与 Android 使用各自的界面框架，共享 Go 传输实现。
+
+| 目录 | 职责 |
+| --- | --- |
+| [app/windows](app/windows/) | Wails 入口、桌面控制器 `internal/desktop/`、Vue 前端 `ui/` 和 Windows 构建脚本 |
+| [app/android](app/android/README.md) | Android Studio 工程、Compose 客户端 `app/` 和 gomobile 桥接 `mobile/` |
+| [cli](cli/) | 独立命令行入口、请求确认和进度输出 |
+| [packages/core](packages/core/) | 设备发现、HTTPS、会话、事件和文件传输 |
+| [packages/platform](packages/platform/) | 文件源、接收目录、平台文件写入和设备身份 |
+
+以下命令均从仓库根目录执行。使用 Android Studio 时打开 `app/android/`，首次构建前按 [Android 构建说明](app/android/README.md#构建) 生成 AAR。
+
 ## Windows 桌面预览版
 
 发布包中的 `MiniSend.exe` 可直接启动，需要 Windows WebView2 运行时。桌面端使用 Wails v3、Vue 3 和 TypeScript。CLI 可独立使用。两个程序共享默认设备身份，同时测试两个实例时请使用独立配置与不同监听端口。
@@ -15,7 +29,7 @@ MiniSend 是用 Go 编写的局域网文件传输工具。Windows 提供桌面�
 
 ### 从源码构建
 
-在 Windows 项目根目录执行下列命令。验证环境为 Go 1.27、Node.js 24、pnpm 11 和 WebView2。脚本安装锁定依赖，运行前端测试、类型检查、Go 测试及静态检查，再编译两个程序。直接运行 Go 构建之前要先生成前端资源。
+在 Windows 上从仓库根目录执行下列命令。验证环境为 Go 1.27、Node.js 24、pnpm 11 和 WebView2。脚本安装锁定依赖，运行前端测试、类型检查、Go 测试及静态检查，再编译两个程序。直接运行 Go 构建之前要先生成前端资源。
 
 ```powershell
 .\\build-windows.ps1
@@ -30,7 +44,7 @@ MiniSend 是用 Go 编写的局域网文件传输工具。Windows 提供桌面�
 
 ```powershell
 $env:MINISEND_CHECK_LOCALSEND = "1"
-go test -count=1 -run TestLocalSendIdentity ./internal/desktop
+go test -count=1 -run TestLocalSendIdentity ./app/windows/internal/desktop
 Remove-Item Env:MINISEND_CHECK_LOCALSEND
 ```
 
@@ -41,7 +55,7 @@ Remove-Item Env:MINISEND_CHECK_LOCALSEND
 需要 Go 1.26 或更高版本。在项目根目录打开 PowerShell。
 
 ```powershell
-go build -trimpath -o .\bin\minisend.exe ./cmd/minisend
+go build -trimpath -o .\bin\minisend.exe ./cli
 .\bin\minisend.exe --help
 .\bin\minisend.exe discover -timeout 5s
 ```
@@ -90,16 +104,20 @@ go build -trimpath -o .\bin\minisend.exe ./cmd/minisend
 
 ## 开发与验证
 
-`core` 管理发现、HTTPS、会话、事件及传输。`platform` 提供桌面文件源、受限接收目录和设备身份。`cmd/minisend` 负责解析参数、确认请求和渲染进度。
+根模块包含 Windows 客户端、CLI 与共享包。Android 桥接使用独立的 Go 模块，需要单独测试。
 
 ```powershell
 go test ./...
 go vet ./...
+Push-Location app/android/mobile
+go test ./...
+go vet ./...
+Pop-Location
 # Windows 下竞态检测需要可用的 cgo 编译器
 go test -race ./...
 # 可选的 16 MiB 和 512 MiB 本机传输测试
 $env:MINISEND_LARGE = "1"
-go test -count=1 -run TestStreaming -v ./core
+go test -count=1 -run TestStreaming -v ./packages/core
 Remove-Item Env:MINISEND_LARGE
 ```
 

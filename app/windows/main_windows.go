@@ -10,7 +10,7 @@ import (
 	"io"
 	"io/fs"
 	"log"
-	"minisend/internal/desktop"
+	"minisend/app/windows/internal/desktop"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -274,7 +274,7 @@ func main() {
 		log.Fatal(err)
 	}
 	if _, err = assets.Open("ui/dist/app/index.html"); err != nil {
-		log.Fatal("Missing frontend. Run build-windows.ps1 before launching.")
+		log.Fatal("Missing frontend. Run app/windows/build-windows.ps1 before launching.")
 	}
 	web, _ := fs.Sub(assets, "ui/dist/app")
 	b := &Bridge{c: c, ns: notifications.New(), w: 960, h: 640}

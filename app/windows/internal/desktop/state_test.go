@@ -2,7 +2,7 @@ package desktop
 
 import (
 	"bytes"
-	"minisend/core"
+	"minisend/packages/core"
 	"net"
 	"os"
 	"path/filepath"

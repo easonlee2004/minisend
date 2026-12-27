@@ -1,8 +1,8 @@
 # Build from a clean checkout, including the Vue assets embedded into the EXE.
 $ErrorActionPreference = 'Stop'
-Push-Location $PSScriptRoot
+Push-Location "$PSScriptRoot/../.."
 try {
-    Push-Location cmd/desktop/ui
+    Push-Location app/windows/ui
     try {
         pnpm install --frozen-lockfile
         if ($LASTEXITCODE) { throw 'pnpm install failed' }
@@ -18,9 +18,9 @@ try {
     go vet ./...
     if ($LASTEXITCODE) { throw 'Go vet failed' }
     New-Item -ItemType Directory -Force -Path dist | Out-Null
-    go build -trimpath -tags production -ldflags '-s -w -H windowsgui' -o dist/MiniSend.exe ./cmd/desktop
+    go build -trimpath -tags production -ldflags '-s -w -H windowsgui' -o dist/MiniSend.exe ./app/windows
     if ($LASTEXITCODE) { throw 'Desktop build failed' }
-    go build -trimpath -o dist/minisend-cli.exe ./cmd/minisend
+    go build -trimpath -o dist/minisend-cli.exe ./cli
     if ($LASTEXITCODE) { throw 'CLI build failed' }
     Get-Item dist/MiniSend.exe, dist/minisend-cli.exe | Select-Object FullName, Length
 } finally {

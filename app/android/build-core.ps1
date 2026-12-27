@@ -1,6 +1,6 @@
 # Run before Gradle and after changing Go sources. Tools are pinned in mobile/go.mod.
 $ErrorActionPreference = 'Stop'
-Push-Location "$PSScriptRoot/../mobile"
+Push-Location "$PSScriptRoot/mobile"
 $oldPath = $env:Path
 $oldBin = $env:GOBIN
 $oldNdk = $env:ANDROID_NDK_HOME
@@ -13,7 +13,7 @@ try {
     go install golang.org/x/mobile/cmd/gomobile golang.org/x/mobile/cmd/gobind
     if ($LASTEXITCODE) { throw 'Installing Go tools failed' }
     New-Item -ItemType Directory -Force "$PSScriptRoot/app/libs" | Out-Null
-    gomobile bind '-target=android/arm64,android/amd64' -androidapi 28 -o ../android/app/libs/minisend.aar .
+    gomobile bind '-target=android/arm64,android/amd64' -androidapi 28 -o ../app/libs/minisend.aar .
     if ($LASTEXITCODE) { throw 'Building AAR failed' }
 } finally {
     $env:Path = $oldPath
