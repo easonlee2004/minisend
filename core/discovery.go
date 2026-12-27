@@ -82,6 +82,16 @@ func (e *Engine) DiscoverOn(ctx context.Context, interfaces []net.Interface) err
 				conn.WriteToUDP(b, group)
 			}
 			announce(true)
+			// A single startup datagram can be lost on Wi-Fi. Retry only
+			// during startup, without polling peers for the entire session.
+			for _, delay := range []time.Duration{650 * time.Millisecond, 1800 * time.Millisecond} {
+				retry := time.AfterFunc(delay, func() {
+					if ctx.Err() == nil {
+						announce(true)
+					}
+				})
+				defer retry.Stop()
+			}
 			buf := make([]byte, 8192)
 			for {
 				n, src, readErr := conn.ReadFromUDP(buf)
