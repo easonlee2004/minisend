@@ -19,6 +19,80 @@ class BridgeTest {
     private val events = LinkedBlockingQueue<JSONObject>()
     private lateinit var server: Node
 
+    @Test fun selectiveBatchWithNestedSource() {
+        val directory = File(root,"旅行").apply { mkdirs() }
+        val wanted = File(directory,"票据.txt").apply { writeText("选中项") }
+        val other = File(root,"omit.txt").apply { writeText("excluded") }
+        val dest = File(root,"accepted").apply { mkdirs() }
+        val receiver = Mobile.startNamed(File(root,"id").path,dest.path,"Target",53834) {
+            events.offer(JSONObject(it))
+        }
+        try {
+            val endpoint = "127.0.0.1:53834"
+            val info = JSONObject(server.probe(endpoint,""))
+            check(info.getString("alias")=="Target")
+            val pin=info.getString("fingerprint")
+            check(runCatching { server.probe(endpoint, "00".repeat(32)) }.isFailure)
+            val result = java.util.concurrent.FutureTask {
+                server.sendBatch("batch",endpoint,pin,org.json.JSONArray(listOf(directory.path,other.path)).toString())
+            }
+            thread { result.run() }
+            val request=await("request","receive")
+            val task=request.getString("Task")
+            val files=request.getJSONArray("Files")
+            check(files.length()==2)
+            val id=(0 until files.length()).map { files.getJSONObject(it) }
+                .single { it.getString("fileName")=="旅行/票据.txt" }.getString("id")
+            val sink=object : mobile.Destination {
+                override fun skip(name:String)=false
+                override fun publish(name:String,path:String) {
+                    check(name=="旅行/票据.txt")
+                    File(path).copyTo(File(dest,name))
+                }
+            }
+            val ids=org.json.JSONArray(listOf(id)).toString()
+            check(!receiver.accept(task,"[]",root.path,sink))
+            check(!receiver.accept("wrong",ids,root.path,sink))
+            check(receiver.accept(task,ids,root.path,sink))
+            check(!receiver.accept(task,ids,root.path,sink))
+            result.get(10,TimeUnit.SECONDS)
+            check(File(dest,"旅行/票据.txt").readText()==wanted.readText())
+            check(!File(dest,other.name).exists())
+            check(root.listFiles()!!.none { it.extension=="part" })
+        } finally { receiver.close() }
+    }
+
+    @Test fun publicDownloadsConflictPolicy() {
+        Assume.assumeTrue(android.os.Build.VERSION.SDK_INT>=29)
+        val key=UUID.randomUUID().toString()
+        val name="$key.txt"
+        val src=File(root,"sample.txt").apply { writeText("first") }
+        val resolver=context.contentResolver
+        val collection=android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI
+        fun entries():Map<String,android.net.Uri> {
+            val found=mutableMapOf<String,android.net.Uri>()
+            resolver.query(collection,arrayOf("_id","_display_name"),
+                "_display_name LIKE ?", arrayOf("$key%"),null)!!.use { c->
+                while(c.moveToNext()) found[c.getString(1)]=android.content.ContentUris.withAppendedId(collection,c.getLong(0))
+            }
+            return found
+        }
+        fun read()=resolver.openInputStream(entries().getValue(name))!!.bufferedReader().use { it.readText() }
+        try {
+            val rename=Inbox(context,"",0)
+            check(runCatching { rename.publish("../test",src.path) }.isFailure)
+            rename.publish(name,src.path)
+            check(Inbox(context,"",1).skip(name))
+            src.writeText("second")
+            Inbox(context,"",1).publish(name,src.path)
+            check(read()=="first")
+            rename.publish(name,src.path)
+            check(entries().size==2 && read()=="first")
+            Inbox(context,"",2).publish(name,src.path)
+            check(entries().size==2 && read()=="second")
+        } finally { entries().values.forEach { resolver.delete(it,null,null) } }
+    }
+
     @Before fun start() {
         server = Mobile.start(root.path, inbox.path, 53831) { events.offer(JSONObject(it)) }
     }
