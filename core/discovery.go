@@ -38,11 +38,17 @@ func (e *Engine) ProbePinned(ctx context.Context, addr, pin string) (Device, err
 // Discover listens on the protocol multicast port, independent of the
 // advertised TCP listener. Each interface needs its own outbound selection.
 func (e *Engine) Discover(ctx context.Context) error {
-	group := &net.UDPAddr{IP: net.IPv4(224, 0, 0, 167), Port: Port}
 	interfaces, err := net.Interfaces()
 	if err != nil {
 		return err
 	}
+	return e.DiscoverOn(ctx, interfaces)
+}
+
+// DiscoverOn accepts interfaces enumerated by a platform without netlink access.
+func (e *Engine) DiscoverOn(ctx context.Context, interfaces []net.Interface) error {
+	group := &net.UDPAddr{IP: net.IPv4(224, 0, 0, 167), Port: Port}
+	var err error
 	var wg sync.WaitGroup
 	count := 0
 	slots := make(chan struct{}, 8)

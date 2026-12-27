@@ -62,7 +62,20 @@ func Start(dir, inbox string, port int, listener Listener) (*Node, error) {
 func (n *Node) Close() { n.stop(); <-n.done }
 
 // Discover blocks until close or a network error.
-func (n *Node) Discover() error { return n.engine.Discover(n.ctx) }
+func (n *Node) Discover(indices string) error {
+	var interfaces []net.Interface
+	for _, value := range strings.Fields(indices) {
+		index, err := strconv.Atoi(value)
+		if err != nil || index < 1 {
+			return errors.New("invalid network interface")
+		}
+		interfaces = append(interfaces, net.Interface{Index: index, Flags: net.FlagUp | net.FlagMulticast})
+	}
+	if len(interfaces) == 0 {
+		return errors.New("no multicast interface")
+	}
+	return n.engine.DiscoverOn(n.ctx, interfaces)
+}
 
 func (n *Node) emit(e core.Event) {
 	if e.Direction == "receive" {
