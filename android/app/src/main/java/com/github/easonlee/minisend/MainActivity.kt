@@ -1,94 +1,93 @@
 package com.github.easonlee.minisend
 
 import android.Manifest
+import android.app.NotificationManager
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
-import androidx.activity.result.contract.ActivityResultContracts.*
-import androidx.activity.viewModels
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.foundation.verticalScroll
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
-import com.github.easonlee.minisend.ui.theme.MiniSendTheme
+import androidx.core.content.ContextCompat
 
 class MainActivity : ComponentActivity() {
-    private val model by viewModels<TransferModel>()
+    private val permissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        if (allowed()) startNode()
+    }
+    private val shares = mutableStateListOf<Uri>()
+
+    private fun allowed() = Build.VERSION.SDK_INT < 37 ||
+        checkSelfPermission(Manifest.permission.ACCESS_LOCAL_NETWORK)==PackageManager.PERMISSION_GRANTED
+
+    private fun startNode() {
+        ContextCompat.startForegroundService(this, Intent(this,TransferService::class.java))
+    }
+
+    private fun request() {
+        val needed=buildList {
+            if (Build.VERSION.SDK_INT>=37) add(Manifest.permission.ACCESS_LOCAL_NETWORK)
+            if (Build.VERSION.SDK_INT>=33) add(Manifest.permission.POST_NOTIFICATIONS)
+            if (Build.VERSION.SDK_INT==28) add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        }.filter { checkSelfPermission(it)!=PackageManager.PERMISSION_GRANTED }
+        if (needed.isEmpty()) startNode() else permissions.launch(needed.toTypedArray())
+    }
+
+    @Suppress("DEPRECATION")
+    private fun shared(intent: Intent) {
+        val incoming=when(intent.action) {
+            Intent.ACTION_SEND -> listOfNotNull(intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM))
+            Intent.ACTION_SEND_MULTIPLE -> intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM).orEmpty()
+            else -> return
+        }
+        shares.addAll(incoming.filter { it.scheme=="content" })
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        shared(intent)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState==null) shared(intent)
         setContent {
-            MiniSendTheme {
-                Scaffold { padding ->
-                    Column(
-                        Modifier.padding(padding).verticalScroll(rememberScrollState()).padding(20.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Text("MiniSend · 联调", style = MaterialTheme.typography.headlineMedium)
-                        val permission = rememberLauncherForActivityResult(RequestPermission()) {
-                            if (it) model.start()
-                        }
-                        fun connect() {
-                            if (Build.VERSION.SDK_INT >= 37 &&
-                                checkSelfPermission(Manifest.permission.ACCESS_LOCAL_NETWORK) != PackageManager.PERMISSION_GRANTED
-                            ) permission.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
-                            else model.start()
-                        }
-                        LaunchedEffect(Unit) { connect() }
-                        Text(model.status)
-                        if (!model.ready) {
-                            Button(onClick = { connect() }) { Text("允许局域网访问并启动") }
-                        } else {
-                            Panel(model)
-                        }
+            val model=TransferService.instance
+            if (model==null) {
+                MaterialTheme { Surface { Button(onClick=::request) { Text("允许局域网访问并启动 MiniSend") } } }
+            } else {
+                LaunchedEffect(model,shares.size) {
+                    if (shares.isNotEmpty()) {
+                        model.add(shares.toList())
+                        shares.clear()
+                        model.page=0
                     }
                 }
+                Station(model)
             }
         }
+        if (savedInstanceState==null && !getPreferences(0).getBoolean("asked",false)) {
+            getPreferences(0).edit().putBoolean("asked",true).apply()
+            request()
+        }
     }
-}
 
-@Composable
-private fun Panel(m: TransferModel) {
-    val picker = rememberLauncherForActivityResult(OpenDocument()) { uri -> uri?.let { m.select(it) } }
-    Text("接收 · 应用私有目录 incoming", style = MaterialTheme.typography.titleMedium)
-    Text(m.receiving)
-    if (m.offer != null) {
-        Row {
-            Button(onClick = { m.reply(true) }) { Text("全部接收") }
-            TextButton(onClick = { m.reply(false) }) { Text("拒绝") }
-        }
-    } else if (m.receiveId.isNotEmpty()) {
-        OutlinedButton(onClick = m::cancelReceive) { Text("取消接收") }
-    }
-    HorizontalDivider()
-    Text("发送", style = MaterialTheme.typography.titleMedium)
-    Text(m.discovery)
-    m.peers.forEach { (addr, peer) ->
-        TextButton(onClick = { m.destination(addr, peer.second) }, enabled = !m.busy) {
-            Text(peer.first + " · " + addr)
+    override fun onStart() {
+        super.onStart()
+        TransferService.visible=true
+        if (allowed() && TransferService.instance==null) startNode()
+        TransferService.instance?.let {
+            it.notifications=getSystemService(NotificationManager::class.java).areNotificationsEnabled()
+            it.service.notifyRequest()
         }
     }
-    OutlinedTextField(m.target, { m.destination(it, "") }, singleLine = true,
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii),
-        label = { Text("IPv4 地址，默认端口 53317") }, enabled = !m.busy)
-    OutlinedButton(onClick = { picker.launch(arrayOf("*/*")) }, enabled = !m.busy) {
-        Text(m.fileName ?: "选择文件")
-    }
-    Text(m.sending)
-    if (m.busy) {
-        Button(onClick = m::cancelSend) { Text("取消发送") }
-    } else {
-        Button(onClick = m::send, enabled = m.fileName != null && m.target.isNotBlank()) {
-            Text("确认发送")
-        }
+
+    override fun onStop() {
+        TransferService.visible=false
+        TransferService.instance?.service?.notifyRequest()
+        super.onStop()
     }
 }
