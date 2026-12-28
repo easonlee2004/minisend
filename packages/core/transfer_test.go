@@ -37,7 +37,7 @@ func setupObserved(t *testing.T, policy string, accept bool, observe func(core.E
 	}
 	t.Cleanup(func() { folder.Close() })
 	limit := 15 * time.Second
-	if os.Getenv("MINISEND_BENCH") != "" {
+	if os.Getenv("MINISEND_BENCH") != "" || os.Getenv("MINISEND_10G") == "1" {
 		limit = 15 * time.Minute
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), limit)
@@ -252,7 +252,11 @@ func TestStreaming(t *testing.T) {
 	if os.Getenv("MINISEND_LARGE") != "1" {
 		t.Skip("set MINISEND_LARGE=1")
 	}
-	for _, size := range []int64{16 << 20, 512 << 20} {
+	sizes := []int64{16 << 20, 512 << 20}
+	if os.Getenv("MINISEND_10G") == "1" {
+		sizes = append(sizes, 10<<30)
+	}
+	for _, size := range sizes {
 		t.Run(fmt.Sprint(size), func(t *testing.T) {
 			p := setup(t, "rename", true)
 			f := source("large.bin", "")
