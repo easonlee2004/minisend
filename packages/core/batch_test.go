@@ -17,6 +17,33 @@ import (
 	"time"
 )
 
+func TestReceivePartial(t *testing.T) {
+	final := make(chan *core.Result, 3)
+	var previous atomic.Int64
+	p := setupObserved(t, "overwrite", true, func(e core.Event) {
+		if e.Kind == "progress" && (e.Bytes > e.Total || previous.Swap(e.Bytes) > e.Bytes) {
+			t.Error("invalid progress", e.Bytes, e.Total)
+		}
+		if e.Result != nil {
+			if e.Kind != e.Result.Kind {
+				t.Error("inconsistent terminal event")
+			}
+			final <- e.Result
+		}
+	})
+	bad := source("bad", "corrupt")
+	bad.SHA = strings.Repeat("0", 64)
+	r := p.sender.Send(p.ctx, core.Transfer{Target: p.addr, Files: []core.Source{bad, source("other", strings.Repeat("x", 128<<10))}})
+	select {
+	case got := <-final:
+		if got.Kind != "partial" || got.Saved != 1 || r.Kind != got.Kind || len(got.Files) != 2 || len(final) != 0 {
+			t.Fatal(got, r)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("missing final result")
+	}
+}
+
 func TestIsolatedFailure(t *testing.T) {
 	p := setup(t, "overwrite", true)
 	bad := source("bad", "invalid")

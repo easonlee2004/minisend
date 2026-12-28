@@ -26,6 +26,9 @@ type pair struct {
 }
 
 func setup(t *testing.T, policy string, accept bool) pair {
+	return setupObserved(t, policy, accept, nil)
+}
+func setupObserved(t *testing.T, policy string, accept bool, observe func(core.Event)) pair {
 	t.Helper()
 	dir := t.TempDir()
 	folder, err := platform.OpenFolder(dir, policy)
@@ -49,6 +52,9 @@ func setup(t *testing.T, policy string, accept bool) pair {
 		t.Fatal(err)
 	}
 	receiver := core.New("test", l.Addr().(*net.TCPAddr).Port, cert, folder, func(v core.Event) {
+		if observe != nil {
+			observe(v)
+		}
 		if v.Kind == "request" {
 			v.Reply <- accept
 		}

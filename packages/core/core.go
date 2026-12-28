@@ -52,6 +52,8 @@ type grant struct {
 }
 type Source struct {
 	File
+	// Open may run concurrently for distinct files. Closing the returned
+	// reader must be safe during Read so cancellation can interrupt it.
 	Open func() (io.ReadCloser, error)
 }
 type Pending interface {

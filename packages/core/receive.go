@@ -16,22 +16,22 @@ import (
 )
 
 type session struct {
-	slots          chan struct{}
-	ending         string
-	results        map[string]FileState
-	reasons        map[string]string
-	failure        error
-	origin         string
-	store          Storage
-	closer         io.Closer
-	peer           string
-	g              grant
-	files          map[string]File
-	ctx            context.Context
-	stop           context.CancelFunc
-	timer          *time.Timer
-	m              *meter
-	running, count int
+	slots   chan struct{}
+	ending  string
+	results map[string]FileState
+	reasons map[string]string
+	failure error
+	origin  string
+	store   Storage
+	closer  io.Closer
+	peer    string
+	g       grant
+	files   map[string]File
+	ctx     context.Context
+	stop    context.CancelFunc
+	timer   *time.Timer
+	m       *meter
+	running int
 }
 
 func (s *session) emit(v Event) { v.TaskID = s.g.ID; v.Direction = "receive"; s.m.e.emit(v) }
@@ -60,7 +60,7 @@ func (e *Engine) finish(s *session, kind string) {
 		result.Files = append(result.Files, FileResult{File: s.files[k], State: state, Reason: s.reasons[k]})
 	}
 	result.summarize(s.ending)
-	s.emit(Event{Kind: s.ending, Count: s.count, Origin: s.origin, Result: result})
+	s.emit(Event{Kind: result.Kind, Count: result.Saved, Origin: s.origin, Result: result})
 }
 func (e *Engine) Cancel() { e.CancelTask("") }
 func (e *Engine) CancelTask(task string) {
@@ -79,7 +79,7 @@ func (e *Engine) arm(s *session) {
 	t = time.AfterFunc(2*time.Minute, func() {
 		e.mu.Lock()
 		defer e.mu.Unlock()
-		if s.timer == t {
+		if s.timer == t && e.active == s {
 			e.finish(s, "timeout")
 		}
 	})
@@ -255,13 +255,9 @@ func (e *Engine) upload(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(403)
 		return
 	}
-	if s.running >= maxUploads {
-		e.mu.Unlock()
-		w.WriteHeader(http.StatusTooManyRequests)
-		return
-	}
 	delete(s.g.Tokens, k)
 	s.running++
+	overloaded := s.running > maxUploads
 	if s.timer != nil {
 		s.timer.Stop()
 		s.timer = nil
@@ -269,15 +265,19 @@ func (e *Engine) upload(w http.ResponseWriter, r *http.Request) {
 	e.mu.Unlock()
 	status := 409
 	var cause error
-	select {
-	case s.slots <- struct{}{}:
-		if s.ctx.Err() == nil {
-			status = e.receive(s, s.files[k], w, r, &cause)
+	if overloaded {
+		status = http.StatusTooManyRequests
+	} else {
+		select {
+		case s.slots <- struct{}{}:
+			if s.ctx.Err() == nil {
+				status = e.receive(s, s.files[k], w, r, &cause)
+			}
+			<-s.slots
+		case <-s.ctx.Done():
+		case <-r.Context().Done():
+			status = 400
 		}
-		<-s.slots
-	case <-s.ctx.Done():
-	case <-r.Context().Done():
-		status = 400
 	}
 	e.mu.Lock()
 	s.running--
@@ -292,8 +292,6 @@ func (e *Engine) upload(w http.ResponseWriter, r *http.Request) {
 			s.reasons[k] = cause.Error()
 		}
 		s.failure = errors.New(s.reasons[k])
-	} else {
-		s.count++
 	}
 	if s.results == nil {
 		s.results = make(map[string]FileState)

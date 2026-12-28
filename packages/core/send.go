@@ -135,7 +135,12 @@ func (e *Engine) send(ctx context.Context, req Transfer, r *Result, emit func(Ev
 		if err != nil {
 			return err
 		}
-		defer src.Close()
+		stopClose := context.AfterFunc(ctx, func() { src.Close() })
+		defer func() {
+			if stopClose() {
+				src.Close()
+			}
+		}()
 		q := url.Values{"sessionId": {g.ID}, "fileId": {f.ID}, "token": {g.Tokens[f.ID]}}
 		body := &uploadReader{Reader: io.LimitReader(src, f.Size), meter: m}
 		err = call(ctx, c, req.Target, "upload?"+q.Encode(), body, f.Size, nil)
