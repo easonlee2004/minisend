@@ -220,8 +220,10 @@ func (e *Engine) upload(w http.ResponseWriter, r *http.Request) {
 	}
 	delete(s.g.Tokens, k)
 	s.running++
-	s.timer.Stop()
-	s.timer = nil
+	if s.timer != nil {
+		s.timer.Stop()
+		s.timer = nil
+	}
 	e.mu.Unlock()
 	status := e.receive(s, s.files[k], w, r)
 	e.mu.Lock()
