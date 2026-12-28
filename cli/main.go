@@ -143,7 +143,11 @@ func run(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
-		return engine.Send(ctx, target, files)
+		result := engine.Send(ctx, core.Transfer{Target: target, Files: files})
+		if result.Kind == "partial" {
+			return fmt.Errorf("partially sent (%d saved): %w", result.Saved, result.Err)
+		}
+		return result.Err
 	}
 	if cmd == "discover" {
 		var cancel context.CancelFunc

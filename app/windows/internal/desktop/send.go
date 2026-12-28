@@ -252,6 +252,9 @@ func (c *Controller) Send(key string) error {
 			if ctx.Err() != nil {
 				result = "已取消"
 			} else {
+				if t.Result == "部分完成" {
+					result = t.Result
+				}
 				s.Problem = err.Error()
 				if errors.Is(err, errOffline) {
 					if v := c.addresses[peer.Addr]; v.Key == peer.Key {
@@ -291,5 +294,5 @@ func transmit(ctx context.Context, e *core.Engine, p Peer, id string, items []It
 		src[0].Name = it.Name
 		files = append(files, src[0])
 	}
-	return e.SendTask(ctx, id, p.Addr, p.Key, files)
+	return e.Send(ctx, core.Transfer{TaskID: id, Target: p.Addr, Fingerprint: p.Key, Files: files}).Err
 }

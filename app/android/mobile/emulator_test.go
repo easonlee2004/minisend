@@ -97,7 +97,7 @@ func TestEmulatorRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = peer.Send(ctx, "127.0.0.1:53831", sources); err != nil {
+	if err = peer.Send(ctx, core.Transfer{Target: "127.0.0.1:53831", Files: sources}).Err; err != nil {
 		t.Fatal(err)
 	}
 	out := <-result

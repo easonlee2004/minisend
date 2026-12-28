@@ -183,7 +183,7 @@ func (n *Node) send(task, target, pin string, paths []string) error {
 		return err
 	}
 	pin = strings.ToLower(strings.ReplaceAll(pin, ":", ""))
-	return n.engine.SendTask(ctx, task, addr.String(), pin, files)
+	return n.engine.Send(ctx, core.Transfer{TaskID: task, Target: addr.String(), Fingerprint: pin, Files: files}).Err
 }
 
 // Destination owns final publication. Publish must finish before HTTP success.

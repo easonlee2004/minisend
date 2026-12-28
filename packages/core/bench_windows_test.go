@@ -77,7 +77,7 @@ func TestBatchBaseline(t *testing.T) {
 				}()
 				startCPU := cpuTime(t)
 				start := time.Now()
-				err := p.sender.Send(p.ctx, p.addr, files)
+				err := p.sender.Send(p.ctx, core.Transfer{Target: p.addr, Files: files}).Err
 				elapsed := time.Since(start)
 				cpu := cpuTime(t) - startCPU
 				close(stop)

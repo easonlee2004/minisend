@@ -6,81 +6,161 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
 	"net/url"
+	"runtime"
+	"sync/atomic"
 	"time"
 )
 
-func (e *Engine) Send(ctx context.Context, target string, files []Source) (err error) {
-	return e.SendTask(ctx, id(), target, "", files)
+// Send executes one batch. Cancel the context or call CancelSend with its ID.
+// The caller owns the returned result. Events only carry progress and a summary.
+func (e *Engine) Send(parent context.Context, req Transfer) (result Result) {
+	task := req.TaskID
+	if task == "" {
+		task = id()
+	}
+	result.TaskID = task
+	e.sendMu.Lock()
+	if e.sending != "" {
+		e.sendMu.Unlock()
+		result.Kind = "busy"
+		result.Err = errors.New("send busy")
+		return
+	}
+	ctx, cancel := context.WithCancel(parent)
+	e.sending, e.cancelSend = task, cancel
+	e.sendMu.Unlock()
+	defer func() {
+		cancel()
+		e.sendMu.Lock()
+		e.sending = ""
+		e.cancelSend = nil
+		e.sendMu.Unlock()
+	}()
+	emit := func(v Event) { v.TaskID = task; v.Direction = "send"; e.emit(v) }
+	kind, err := e.send(ctx, req, &result, emit)
+	result.Err = err
+	if err != nil && ctx.Err() != nil {
+		kind = "cancelled"
+		result.Err = ctx.Err()
+	}
+	result.summarize(kind)
+	emit(Event{Kind: result.Kind, Count: result.Saved})
+	return
+}
+func (e *Engine) CancelSend(task string) {
+	e.sendMu.Lock()
+	defer e.sendMu.Unlock()
+	if task != "" && e.sending == task {
+		e.cancelSend()
+	}
 }
 
-// SendTask pins the selected peer before sending even the file list.
-func (e *Engine) SendTask(ctx context.Context, task, target, pin string, files []Source) (err error) {
-	emit := func(v Event) { v.TaskID = task; v.Direction = "send"; e.emit(v) }
-	if len(files) == 0 {
-		return errors.New("no files")
+func (e *Engine) send(ctx context.Context, req Transfer, r *Result, emit func(Event)) (string, error) {
+	if len(req.Files) == 0 || req.MaxSendConcurrency < 0 {
+		return "failed", errors.New("invalid transfer")
 	}
-	req := offer{Info: e.self, Files: make(map[string]File)}
-	files = append([]Source(nil), files...)
-	for i := range files {
-		files[i].ID = id()
-		req.Files[files[i].ID] = files[i].File
+	offer := offer{Info: e.self, Files: make(map[string]File, len(req.Files))}
+	r.Files = make([]FileResult, len(req.Files))
+	for i, src := range req.Files {
+		f := src.File
+		if f.Size < 0 || src.Open == nil {
+			return "failed", errors.New("invalid source")
+		}
+		f.ID = id()
+		offer.Files[f.ID] = f
+		r.Files[i] = FileResult{File: f, State: NotGranted}
 	}
-	data, err := json.Marshal(req)
+	data, err := json.Marshal(offer)
 	if err != nil {
-		return err
+		return "failed", err
 	}
 	if len(data) > maxMeta {
-		return errors.New("file list too large")
+		return "failed", errors.New("file list too large")
 	}
-	c := e.client(pin)
+	c := e.client(req.Fingerprint)
 	defer c.CloseIdleConnections()
+	limit := req.MaxSendConcurrency
+	if limit == 0 {
+		limit = max(2, min(6, runtime.GOMAXPROCS(0)))
+	}
+	limit = min(limit, len(req.Files), 32)
+	c.Transport.(*http.Transport).MaxIdleConnsPerHost = limit
 	var g grant
-	emit(Event{Kind: "waiting", Peer: target, Count: len(files)})
-	if err = call(ctx, c, target, "prepare-upload", bytes.NewReader(data), -1, &g); err != nil {
-		return err
+	emit(Event{Kind: "waiting", Peer: req.Target, Count: len(req.Files)})
+	if err = call(ctx, c, req.Target, "prepare-upload", bytes.NewReader(data), -1, &g); err != nil {
+		return "failed", err
 	}
 	if len(g.Tokens) == 0 {
-		emit(Event{Kind: "skipped", Count: len(files)})
-		return nil
+		for i := range r.Files {
+			r.Files[i].State = Skipped
+		}
+		return "skipped", nil
 	}
 	if g.ID == "" {
-		return errors.New("missing session ID")
+		return "failed", errors.New("missing session ID")
 	}
+	// Release unconsumed grants only after the other files have had a chance to finish.
+	complete := false
 	defer func() {
-		if err != nil {
-			cancelCtx, stop := context.WithTimeout(context.Background(), 3*time.Second)
+		if !complete {
+			clean, stop := context.WithTimeout(context.Background(), 3*time.Second)
 			defer stop()
-			_ = call(cancelCtx, c, target, "cancel?sessionId="+url.QueryEscape(g.ID), nil, -1, nil)
-			emit(Event{Kind: "cancelled"})
+			_ = call(clean, c, req.Target, "cancel?sessionId="+url.QueryEscape(g.ID), nil, -1, nil)
 		}
 	}()
-	m := &meter{e: e, task: task, direction: "send", start: time.Now()}
+	m := &meter{e: e, task: r.TaskID, direction: "send", start: time.Now()}
 	for k, t := range g.Tokens {
-		f, ok := req.Files[k]
-		if !ok || t == "" {
-			return errors.New("invalid file grant")
+		f, ok := offer.Files[k]
+		if !ok || t == "" || f.Size > (1<<63-1)-m.total {
+			return "failed", errors.New("invalid file grant")
 		}
 		m.total += f.Size
 	}
-	emit(Event{Kind: "granted", Count: len(g.Tokens), Total: m.total})
-	for _, f := range files {
-		token, ok := g.Tokens[f.ID]
-		if !ok {
-			continue
+	var queue []int
+	for i, f := range r.Files {
+		if g.Tokens[f.ID] != "" {
+			queue = append(queue, i)
+			r.Files[i].State = Unsent
 		}
+	}
+	emit(Event{Kind: "granted", Count: len(queue), Total: m.total})
+	err = dispatch(ctx, limit, queue, r, func(i int) error {
+		f := &r.Files[i]
 		emit(Event{Kind: "sending", Name: f.Name})
-		src, openErr := f.Open()
-		if openErr != nil {
-			return openErr
-		}
-		q := url.Values{"sessionId": {g.ID}, "fileId": {f.ID}, "token": {token}}
-		err = call(ctx, c, target, "upload?"+q.Encode(), io.TeeReader(io.LimitReader(src, f.Size), m), f.Size, nil)
-		src.Close()
+		src, err := req.Files[i].Open()
 		if err != nil {
 			return err
 		}
+		defer src.Close()
+		q := url.Values{"sessionId": {g.ID}, "fileId": {f.ID}, "token": {g.Tokens[f.ID]}}
+		body := &uploadReader{Reader: io.LimitReader(src, f.Size), meter: m}
+		err = call(ctx, c, req.Target, "upload?"+q.Encode(), body, f.Size, nil)
+		var status *statusError
+		if err != nil && !errors.As(err, &status) && body.sent.Load() == f.Size {
+			f.State = Unknown
+		}
+		return err
+	})
+	if err != nil {
+		return "failed", err
 	}
-	emit(Event{Kind: "completed", Count: len(g.Tokens)})
-	return nil
+	complete = true
+	return "completed", nil
+}
+
+type uploadReader struct {
+	io.Reader
+	meter *meter
+	sent  atomic.Int64
+}
+
+func (r *uploadReader) Read(b []byte) (int, error) {
+	n, err := r.Reader.Read(b)
+	if n > 0 {
+		r.sent.Add(int64(n))
+		r.meter.Write(b[:n])
+	}
+	return n, err
 }

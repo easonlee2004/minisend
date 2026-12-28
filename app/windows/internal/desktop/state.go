@@ -232,6 +232,8 @@ func (c *Controller) event(v core.Event) {
 			}
 			c.finish(t, result)
 		}
+	case "partial":
+		t.Result = "部分完成"
 	case "skipped":
 		if v.Direction == "receive" {
 			c.finish(t, "已跳过")

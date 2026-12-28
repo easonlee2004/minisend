@@ -90,7 +90,7 @@ func TestTransfer(t *testing.T) {
 				t.Fatal(err)
 			}
 			for i := 0; i < 2; i++ {
-				if err = p.sender.Send(p.ctx, p.addr, files); err != nil {
+				if err = p.sender.Send(p.ctx, core.Transfer{Target: p.addr, Files: files}).Err; err != nil {
 					t.Fatal(err)
 				}
 				if i == 0 {
@@ -124,7 +124,7 @@ func source(name, data string) core.Source {
 }
 func TestReject(t *testing.T) {
 	p := setup(t, "rename", false)
-	if err := p.sender.Send(p.ctx, p.addr, []core.Source{source("a", "data")}); err == nil || !strings.Contains(err.Error(), "403") {
+	if err := p.sender.Send(p.ctx, core.Transfer{Target: p.addr, Files: []core.Source{source("a", "data")}}).Err; err == nil || !strings.Contains(err.Error(), "403") {
 		t.Fatal(err)
 	}
 }
@@ -134,13 +134,13 @@ func TestBadUpload(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"../escape", "/root", "C:/temp", "a\\..\\escape", "file:ads", "a//b"} {
-		if err := p.sender.Send(p.ctx, p.addr, []core.Source{source(name, "foo")}); err == nil {
+		if err := p.sender.Send(p.ctx, core.Transfer{Target: p.addr, Files: []core.Source{source(name, "foo")}}).Err; err == nil {
 			t.Fatal(name)
 		}
 	}
 	bad := source("existing", "new")
 	bad.SHA = strings.Repeat("0", 64)
-	err := p.sender.Send(p.ctx, p.addr, []core.Source{source("done", "ok"), bad})
+	err := p.sender.Send(p.ctx, core.Transfer{Target: p.addr, Files: []core.Source{source("done", "ok"), bad}}).Err
 	if err == nil || !strings.Contains(err.Error(), "422") {
 		t.Fatal(err)
 	}
@@ -170,7 +170,7 @@ func testInterrupted(t *testing.T, disconnect bool) {
 	if err := os.WriteFile(filepath.Join(p.dir, "existing"), []byte("old"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := p.sender.Send(p.ctx, p.addr, []core.Source{source("done", "ok")}); err != nil {
+	if err := p.sender.Send(p.ctx, core.Transfer{Target: p.addr, Files: []core.Source{source("done", "ok")}}).Err; err != nil {
 		t.Fatal(err)
 	}
 	c := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}, Timeout: 5 * time.Second}
@@ -255,7 +255,7 @@ func TestStreaming(t *testing.T) {
 			var before, after runtime.MemStats
 			runtime.GC()
 			runtime.ReadMemStats(&before)
-			if err := p.sender.Send(p.ctx, p.addr, []core.Source{f}); err != nil {
+			if err := p.sender.Send(p.ctx, core.Transfer{Target: p.addr, Files: []core.Source{f}}).Err; err != nil {
 				t.Fatal(err)
 			}
 			runtime.ReadMemStats(&after)

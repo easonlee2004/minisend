@@ -301,7 +301,8 @@ internal class TransferModel(val service: TransferService, val scope: CoroutineS
             "error" -> tasks[id]=task.copy(reason=name)
             "completed" -> finish(task,"已完成",true)
             "timeout" -> finish(task,"传输超时",false)
-            "failed" -> finish(task,task.reason.ifBlank { "传输失败" },false)
+            "failed" -> if (!task.send) finish(task,if(e.optInt("Count")>0)"部分完成" else task.reason.ifBlank { "传输失败" },false)
+            "partial" -> finish(task,"部分完成",false)
             "skipped" -> finish(task,"已跳过",true)
             "cancelled" -> if (!task.send) {
                 val local=e.optString("Origin")=="local" || id in localCancels
