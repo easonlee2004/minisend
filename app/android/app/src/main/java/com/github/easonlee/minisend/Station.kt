@@ -27,7 +27,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.state.ToggleableState
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -186,10 +187,9 @@ private val glyphs=mapOf(
 }
 
 @Composable private fun Summary(m:TransferModel,done:(()->Unit)?=null) {
-    val selected=m.checked.keys.toList()
     Surface(shape=rounded,modifier=Modifier.padding(vertical=8.dp)) {
         Column(Modifier.fillMaxWidth().padding(12.dp),verticalArrangement=gap) {
-            Info("整批已选 "+selected.size+" 个文件 · "+sizeOf(selected),m.selected?.let { "发送到 "+it.name+" · "+it.address } ?: "请选择在线设备")
+            Info("待发送 "+m.files.size+" 个文件 · "+sizeOf(m.files),m.selected?.let { "发送到 "+it.name+" · "+it.address } ?: "请选择在线设备")
             Row(Modifier.fillMaxWidth(),horizontalArrangement=gap) {
                 if(done!=null) OutlinedButton(onClick=done,modifier=Modifier.weight(1f).heightIn(min=48.dp)) { Text("完成") }
                 Primary("确认发送",m.canSend && m.loading==0,Modifier.weight(1.6f),m::send)
@@ -231,7 +231,7 @@ private val glyphs=mapOf(
             .putExtra(Settings.EXTRA_APP_PACKAGE,context.packageName))
     }){ Text("通知未开启，后台请求可能错过 ›") }
     Heading(if(m.loading>0)"正在读取文件…" else "待发送文件") {
-        TextButton(onClick={m.checklist=true}){Text("查看清单 ›")}
+        TextButton(onClick={m.checklistPath="";m.checklist=true}){Text("查看清单 ›")}
     }
     Row(Modifier.fillMaxWidth().height(112.dp),horizontalArrangement=gap) {
         Surface(onClick={adding=true},shape=rounded,color=colors.primaryContainer,modifier=Modifier.fillMaxHeight().width(68.dp)) {
@@ -240,15 +240,20 @@ private val glyphs=mapOf(
                 Text("添加",color=colors.primary)
             }
         }
-        if(m.checked.isEmpty()) Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){Sub("添加或勾选文件开始发送")}
+        if(m.files.isEmpty()) Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){Sub("添加文件开始发送")}
         else LazyRow(horizontalArrangement=gap) {
-            items(groups(m).entries.filter { it.value.any(m.checked::containsKey) }) { (name,files)->
-                val selected=files.filter { it in m.checked }
+            items(groups(m).entries.toList(),key={it.key}) { (name,files)->
                 val folder=files.first().path!=name
-                Surface(shape=rounded,modifier=Modifier.width(114.dp).fillMaxHeight(),onClick={m.checklist=true}) {
-                    Column(Modifier.padding(10.dp),verticalArrangement=Arrangement.SpaceEvenly) {
-                        Mark(name,folder,files.first().uri)
-                        Info(name,if(folder)"已选 "+selected.size+"/"+files.size else sizeOf(files))
+                Surface(shape=rounded,modifier=Modifier.width(120.dp).fillMaxHeight()) {
+                    Column(Modifier.clickable {
+                        m.checklistPath=if(folder)"$name/" else ""
+                        m.checklist=true
+                    }.padding(horizontal=10.dp),verticalArrangement=Arrangement.SpaceEvenly) {
+                        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceBetween) {
+                            Mark(name,folder,files.first().uri)
+                            RemoveItem(name){m.files.removeAll(files.toSet())}
+                        }
+                        Info(name,if(folder)"${files.size} 个文件" else sizeOf(files))
                     }
                 }
             }
@@ -306,93 +311,64 @@ private val glyphs=mapOf(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+@Composable private fun RemoveItem(name:String, remove:()->Unit) {
+    IconButton(onClick=remove, modifier=Modifier.semantics { contentDescription="移除 $name" }) {
+        Text("×",fontSize=22.sp,color=colors.onSurfaceVariant)
+    }
+}
+
+private fun parentFolder(path:String):String =
+    path.dropLast(1).substringBeforeLast('/',"").let { if(it.isEmpty()) "" else "$it/" }
+
 @Composable private fun ColumnScope.Checklist(m:TransferModel) {
-    var path by rememberSaveable { mutableStateOf("") }
-    var managing by remember { mutableStateOf(false) }
-    val marked=remember { mutableStateMapOf<String,Boolean>() }
-    var confirm by remember { mutableStateOf("") }
+    val path=m.checklistPath
     val grouped=groups(m,path)
-    fun leave(){ managing=false;marked.clear() }
     fun back(){
-        when {
-            managing -> leave()
-            path.isEmpty() -> m.checklist=false
-            else -> path=path.dropLast(1).substringBeforeLast('/',"").let { if(it.isBlank()) "" else "$it/" }
-        }
+        if(path.isEmpty()) m.checklist=false else m.checklistPath=parentFolder(path)
     }
-    fun toggle(items:List<Source>){
-        val off=items.all { it in m.checked }
-        items.forEach { if(off)m.checked.remove(it) else m.checked[it]=true }
-    }
-    fun mark(name:String){ if(marked.remove(name)==null)marked[name]=true }
     BackHandler { back() }
-    Heading(if(managing)"管理 · "+marked.size else "待发送文件") {
-        TextButton(onClick={back()}){Text(if(managing)"取消" else "返回")}
-        if(!managing) TextButton(onClick={
-            m.grid=!m.grid;m.prefs.edit().putBoolean("grid",m.grid).apply()
+    Heading("待发送文件") {
+        TextButton(onClick={back()}){Text("返回")}
+        TextButton(onClick={
+            m.grid=!m.grid
+            m.prefs.edit().putBoolean("grid",m.grid).apply()
         }) { Text(if(m.grid)"列表" else "网格") }
     }
-    val all=grouped.values.flatten()
-    val full=if(managing)grouped.keys.all { it in marked } else all.all { it in m.checked }
-    Row(verticalAlignment=Alignment.CenterVertically) {
-        Text(path.ifBlank { "全部文件" },Modifier.weight(1f),maxLines=1,overflow=TextOverflow.Ellipsis)
-        TextButton(enabled=all.isNotEmpty(),onClick={
-            if(managing){
-                marked.clear()
-                if(!full)grouped.keys.forEach { marked[it]=true }
-            } else toggle(all)
-        }){Text(if(full)"取消本层全选" else "本层全选")}
-    }
+    Text(path.ifBlank { "全部文件" },maxLines=1,overflow=TextOverflow.Ellipsis)
     if(grouped.isEmpty()) Sub("清单为空，请返回添加文件")
     key(path) {
         LazyVerticalGrid(if(m.grid)GridCells.Fixed(2) else GridCells.Fixed(1),
             Modifier.weight(1f),horizontalArrangement=gap,verticalArrangement=gap) {
             items(grouped.entries.toList(),key={it.key}) { (name,files) ->
                 val dir=files.first().path!=path+name
-                val count=files.count { it in m.checked }
-                val check=when{
-                    managing -> ToggleableState(name in marked)
-                    count==0 -> ToggleableState.Off
-                    count==files.size -> ToggleableState.On
-                    else -> ToggleableState.Indeterminate
+                val detail=if(dir)"${files.size} 个文件" else sizeOf(files)
+                val open=if(dir) Modifier.clickable { m.checklistPath=path+name+"/" } else Modifier
+                fun remove(){
+                    m.files.removeAll(files.toSet())
+                    var current=path
+                    while(current.isNotEmpty() && m.files.none { it.path.startsWith(current) }) {
+                        current=parentFolder(current)
+                    }
+                    m.checklistPath=current
                 }
-                fun select(){ if(managing)mark(name) else toggle(files) }
-                val detail=if(dir)"已选 $count/"+files.size else sizeOf(files)
-                Surface(Modifier.fillMaxWidth().combinedClickable(onClick={
-                    if(dir && !managing)path+=name+"/" else select()
-                },onLongClick={managing=true;mark(name)}),shape=rounded) {
-                    if(m.grid) Column(Modifier.padding(12.dp),verticalArrangement=gap) {
+                Surface(Modifier.fillMaxWidth(),shape=rounded) {
+                    if(m.grid) Column(open.padding(12.dp),verticalArrangement=gap) {
                         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
                             Mark(name,dir,files.first().uri)
-                            TriStateCheckbox(check,onClick={select()})
+                            RemoveItem(name,::remove)
                         }
                         Info(name,detail)
-                    } else Row(Modifier.padding(8.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=gap) {
-                        TriStateCheckbox(check,onClick={select()})
+                    } else Row(open.padding(8.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=gap) {
                         Mark(name,dir,files.first().uri)
                         Info(name,detail,Modifier.weight(1f))
-                        if(dir&&!managing) Text("›",fontSize=24.sp)
+                        if(dir) Text("›",fontSize=24.sp)
+                        RemoveItem(name,::remove)
                     }
                 }
             }
         }
     }
-    if(!managing) Summary(m){m.checklist=false}
-    else Row(Modifier.fillMaxWidth().padding(vertical=12.dp),horizontalArrangement=Arrangement.SpaceBetween) {
-        if(path.isEmpty()) TextButton(onClick={confirm="清空"}){Text("清空清单",color=colors.error)}
-        Primary("移出清单",marked.isNotEmpty()){confirm="移出"}
-    }
-    if(confirm.isNotEmpty()){
-        val action=confirm
-        val remove=if(action=="清空")m.files.toList() else grouped.filterKeys { it in marked }.values.flatten()
-        Confirm(if(action=="清空")"清空整份清单？" else "移出所选的 "+marked.size+" 项？",
-            "涉及 "+remove.size+" 个文件，不会删除手机中的原文件。",action,{confirm=""}){
-            m.files.removeAll(remove.toSet())
-            remove.forEach { m.checked.remove(it) }
-            leave()
-        }
-    }
+    Summary(m){m.checklist=false}
 }
 
 @Composable
