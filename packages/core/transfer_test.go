@@ -33,7 +33,11 @@ func setup(t *testing.T, policy string, accept bool) pair {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { folder.Close() })
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	limit := 15 * time.Second
+	if os.Getenv("MINISEND_BENCH") != "" {
+		limit = 15 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
 	l, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		cancel()
