@@ -18,9 +18,10 @@ import (
 )
 
 const (
-	Port    = 53317
-	api     = "/api/localsend/v2/"
-	maxMeta = 16 << 20
+	Port       = 53317
+	api        = "/api/localsend/v2/"
+	maxMeta    = 16 << 20
+	maxUploads = 32 // Includes requests waiting for a disk slot.
 )
 
 type Device struct {
@@ -180,11 +181,15 @@ type meter struct {
 	e               *Engine
 	start, last     time.Time
 	done, total     int64
+	closed          bool
 }
 
 func (m *meter) Write(b []byte) (int, error) {
 	m.Lock()
 	defer m.Unlock()
+	if m.closed {
+		return len(b), nil
+	}
 	m.done += int64(len(b))
 	if time.Since(m.last) > 200*time.Millisecond || m.done == m.total {
 		m.last = time.Now()

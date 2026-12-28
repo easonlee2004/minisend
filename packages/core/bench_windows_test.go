@@ -21,7 +21,7 @@ func cpuTime(t *testing.T) time.Duration {
 }
 
 // The two HTTPS endpoints share a process. Sample the combined Go heap,
-// not RSS. Hash validation and fixture cleanup run outside the timed section.
+// not RSS. Receiver hashing is timed. Fixture setup and cleanup are not.
 func TestBatchBaseline(t *testing.T) {
 	if os.Getenv("MINISEND_BENCH") == "" {
 		t.Skip("set MINISEND_BENCH=1")

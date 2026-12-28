@@ -85,7 +85,7 @@ func (e *Engine) send(ctx context.Context, req Transfer, r *Result, emit func(Ev
 	if limit == 0 {
 		limit = max(2, min(6, runtime.GOMAXPROCS(0)))
 	}
-	limit = min(limit, len(req.Files), 32)
+	limit = min(limit, len(req.Files), maxUploads)
 	c.Transport.(*http.Transport).MaxIdleConnsPerHost = limit
 	var g grant
 	emit(Event{Kind: "waiting", Peer: req.Target, Count: len(req.Files)})
@@ -111,6 +111,8 @@ func (e *Engine) send(ctx context.Context, req Transfer, r *Result, emit func(Ev
 		}
 	}()
 	m := &meter{e: e, task: r.TaskID, direction: "send", start: time.Now()}
+	// A transport may still be unwinding a request body after an early response.
+	defer func() { m.Lock(); m.closed = true; m.Unlock() }()
 	for k, t := range g.Tokens {
 		f, ok := offer.Files[k]
 		if !ok || t == "" || f.Size > (1<<63-1)-m.total {
@@ -118,7 +120,7 @@ func (e *Engine) send(ctx context.Context, req Transfer, r *Result, emit func(Ev
 		}
 		m.total += f.Size
 	}
-	var queue []int
+	queue := make([]int, 0, len(g.Tokens))
 	for i, f := range r.Files {
 		if g.Tokens[f.ID] != "" {
 			queue = append(queue, i)

@@ -18,7 +18,8 @@ import (
 type session struct {
 	slots          chan struct{}
 	ending         string
-	results        map[string]FileResult
+	results        map[string]FileState
+	reasons        map[string]string
 	failure        error
 	origin         string
 	store          Storage
@@ -54,9 +55,9 @@ func (e *Engine) finish(s *session, kind string) {
 	if s.closer != nil {
 		s.closer.Close()
 	}
-	result := &Result{TaskID: s.g.ID, Err: s.failure}
-	for _, f := range s.results {
-		result.Files = append(result.Files, f)
+	result := &Result{TaskID: s.g.ID, Err: s.failure, Files: make([]FileResult, 0, len(s.results))}
+	for k, state := range s.results {
+		result.Files = append(result.Files, FileResult{File: s.files[k], State: state, Reason: s.reasons[k]})
 	}
 	result.summarize(s.ending)
 	s.emit(Event{Kind: s.ending, Count: s.count, Origin: s.origin, Result: result})
@@ -127,8 +128,8 @@ func (e *Engine) prepare(w http.ResponseWriter, r *http.Request) {
 			e.mu.Unlock()
 		}
 	}()
-	var names []File
-	results := make(map[string]FileResult, len(o.Files))
+	names := make([]File, 0, len(o.Files))
+	results := make(map[string]FileState, len(o.Files))
 	for k, f := range o.Files {
 		if k == "" || f.ID != k || f.Size < 0 || f.Size > (1<<63-1)-s.m.total {
 			w.WriteHeader(400)
@@ -139,12 +140,12 @@ func (e *Engine) prepare(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(400)
 			return
 		}
-		results[k] = FileResult{File: f, State: Skipped}
+		results[k] = Skipped
 		if skip {
 			continue
 		}
 		names = append(names, f)
-		results[k] = FileResult{File: f, State: NotGranted}
+		results[k] = NotGranted
 		s.m.total += f.Size
 		s.g.Tokens[k] = id()
 	}
@@ -193,7 +194,7 @@ func (e *Engine) prepare(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if skip {
-				results[k] = FileResult{File: f, State: Skipped}
+				results[k] = Skipped
 				delete(s.g.Tokens, k)
 				continue
 			}
@@ -237,7 +238,7 @@ func (e *Engine) prepare(w http.ResponseWriter, r *http.Request) {
 	s.m.start = time.Now()
 	s.results = results
 	for k := range s.g.Tokens {
-		s.results[k] = FileResult{File: s.files[k], State: Unsent}
+		s.results[k] = Unsent
 	}
 	s.closer = pendingCloser
 	accepted = true
@@ -254,7 +255,7 @@ func (e *Engine) upload(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(403)
 		return
 	}
-	if s.running >= cap(s.slots)*2 {
+	if s.running >= maxUploads {
 		e.mu.Unlock()
 		w.WriteHeader(http.StatusTooManyRequests)
 		return
@@ -267,10 +268,11 @@ func (e *Engine) upload(w http.ResponseWriter, r *http.Request) {
 	}
 	e.mu.Unlock()
 	status := 409
+	var cause error
 	select {
 	case s.slots <- struct{}{}:
 		if s.ctx.Err() == nil {
-			status = e.receive(s, s.files[k], w, r)
+			status = e.receive(s, s.files[k], w, r, &cause)
 		}
 		<-s.slots
 	case <-s.ctx.Done():
@@ -279,18 +281,24 @@ func (e *Engine) upload(w http.ResponseWriter, r *http.Request) {
 	}
 	e.mu.Lock()
 	s.running--
-	item := FileResult{File: s.files[k], State: Saved}
+	state := Saved
 	if status != 200 {
-		item.State = Failed
-		item.Reason = http.StatusText(status)
-		s.failure = errors.New(item.Reason)
+		state = Failed
+		if s.reasons == nil {
+			s.reasons = make(map[string]string)
+		}
+		s.reasons[k] = http.StatusText(status)
+		if cause != nil {
+			s.reasons[k] = cause.Error()
+		}
+		s.failure = errors.New(s.reasons[k])
 	} else {
 		s.count++
 	}
 	if s.results == nil {
-		s.results = make(map[string]FileResult)
+		s.results = make(map[string]FileState)
 	}
-	s.results[k] = item
+	s.results[k] = state
 	if s.running == 0 {
 		switch {
 		case s.ending != "":
@@ -306,12 +314,13 @@ func (e *Engine) upload(w http.ResponseWriter, r *http.Request) {
 	e.mu.Unlock()
 	w.WriteHeader(status)
 }
-func (e *Engine) receive(s *session, f File, w http.ResponseWriter, r *http.Request) int {
+func (e *Engine) receive(s *session, f File, w http.ResponseWriter, r *http.Request, cause *error) int {
 	if r.ContentLength >= 0 && r.ContentLength != f.Size {
 		return 400
 	}
 	p, err := s.store.Create(f.Name)
 	if err != nil {
+		*cause = err
 		s.emit(Event{Kind: "error", Name: err.Error()})
 		return 500
 	}
@@ -344,6 +353,7 @@ func (e *Engine) receive(s *session, f File, w http.ResponseWriter, r *http.Requ
 		}
 		if n > 0 {
 			if _, err = dst.Write(buf[:n]); err != nil {
+				*cause = err
 				return 500
 			}
 			size += int64(n)
@@ -352,6 +362,7 @@ func (e *Engine) receive(s *session, f File, w http.ResponseWriter, r *http.Requ
 			break
 		}
 		if readErr != nil {
+			*cause = readErr
 			return 400
 		}
 	}
@@ -367,6 +378,7 @@ func (e *Engine) receive(s *session, f File, w http.ResponseWriter, r *http.Requ
 		return 409
 	}
 	if err = p.Commit(); err != nil {
+		*cause = err
 		s.emit(Event{Kind: "error", Name: err.Error()})
 		return 500
 	}

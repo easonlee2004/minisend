@@ -3,6 +3,7 @@ package core
 import "errors"
 
 // Transfer identifies one outbound batch. A zero limit selects the engine default.
+// Positive limits cap adaptive concurrency, with an engine ceiling of 32.
 type Transfer struct {
 	TaskID, Target, Fingerprint string
 	Files                       []Source
