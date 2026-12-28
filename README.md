@@ -106,6 +106,8 @@ go build -trimpath -o .\bin\minisend.exe ./cli
 
 ## 开发与验证
 
+[Go 批量传输与性能验证](docs/core-transfer.md) 介绍统一接口、并发上限、逐文件结果、重发规则和本机基准复现方法。
+
 根模块包含 Windows 客户端、CLI 与共享包。Android 桥接使用独立的 Go 模块，需要单独测试。
 
 ```powershell
