@@ -70,6 +70,7 @@ type Decision struct {
 	Open func() (Storage, io.Closer, error)
 }
 type Event struct {
+	Result                                *Result
 	Origin                                string
 	TaskID, Direction, Fingerprint, Alias string
 	Decide                                chan<- Decision
@@ -82,12 +83,15 @@ type Event struct {
 	Done                                  <-chan struct{}
 }
 type Engine struct {
-	self   Device
-	cert   tls.Certificate
-	emit   func(Event)
-	store  Storage
-	mu     sync.Mutex
-	active *session
+	self       Device
+	cert       tls.Certificate
+	emit       func(Event)
+	store      Storage
+	mu         sync.Mutex
+	active     *session
+	sendMu     sync.Mutex
+	sending    string
+	cancelSend context.CancelFunc
 }
 
 func digest(raw []byte) string { sum := sha256.Sum256(raw); return hex.EncodeToString(sum[:]) }
@@ -161,7 +165,7 @@ func call(ctx context.Context, c *http.Client, target, route string, body io.Rea
 	}
 	if resp.StatusCode != 200 {
 		reason := map[int]string{401: "PIN required (unsupported)", 403: "rejected or invalid token", 409: "peer busy", 422: "checksum mismatch"}[resp.StatusCode]
-		return fmt.Errorf("%s %s", resp.Status, reason)
+		return &statusError{resp.StatusCode, fmt.Sprintf("%s %s", resp.Status, reason)}
 	}
 	if out != nil {
 		return json.NewDecoder(io.LimitReader(resp.Body, maxMeta)).Decode(out)
