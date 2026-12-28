@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"testing"
 	"time"
+	"unsafe"
 )
 
 func cpuTime(t *testing.T) time.Duration {
@@ -18,6 +19,47 @@ func cpuTime(t *testing.T) time.Duration {
 		t.Fatal(err)
 	}
 	return time.Duration(uint64(k.HighDateTime)+uint64(u.HighDateTime))*(1<<32)*100 + time.Duration(uint64(k.LowDateTime)+uint64(u.LowDateTime))*100
+}
+
+func TestBatchResources(t *testing.T) {
+	if os.Getenv("MINISEND_BENCH") == "" {
+		t.Skip("set MINISEND_BENCH=1")
+	}
+	p := setup(t, "overwrite", true)
+	proc := windows.NewLazySystemDLL("kernel32.dll").NewProc("GetProcessHandleCount")
+	count := func() (int, int) {
+		var handles uint32
+		ok, _, err := proc.Call(uintptr(windows.CurrentProcess()), uintptr(unsafe.Pointer(&handles)))
+		if ok == 0 {
+			t.Fatal(err)
+		}
+		return int(handles), runtime.NumGoroutine()
+	}
+	var files []core.Source
+	for i := range 12 {
+		files = append(files, source(fmt.Sprint(i), "payload"))
+	}
+	var baseH, baseG int
+	for i := 1; i <= 60; i++ {
+		// One engine simultaneously occupies both its inbound and outbound slots.
+		r := p.receiver.Send(p.ctx, core.Transfer{Target: p.addr, Files: files})
+		if r.Err != nil || r.Saved != len(files) {
+			t.Fatal(r)
+		}
+		r.Release()
+		if i%10 != 0 {
+			continue
+		}
+		runtime.GC()
+		h, g := count()
+		if i == 10 {
+			baseH, baseG = h, g
+		}
+		t.Logf("batch %d handles=%d goroutines=%d", i, h, g)
+		if h > baseH+16 || g > baseG+12 {
+			t.Fatalf("resources did not settle after %d batches", i)
+		}
+	}
 }
 
 // The two HTTPS endpoints share a process. Sample the combined Go heap,
