@@ -10,11 +10,16 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"runtime"
 	"strings"
 	"time"
 )
 
 type session struct {
+	slots          chan struct{}
+	ending         string
+	results        map[string]FileResult
+	failure        error
 	origin         string
 	store          Storage
 	closer         io.Closer
@@ -33,15 +38,28 @@ func (e *Engine) finish(s *session, kind string) {
 	if e.active != s {
 		return
 	}
-	e.active = nil
-	if s.timer != nil {
-		s.timer.Stop()
+	if s.ending == "" {
+		s.ending = kind
 	}
 	s.stop()
+	if s.timer != nil {
+		s.timer.Stop()
+		s.timer = nil
+	}
+	// Readers must unwind (including Abort) before closing the destination.
+	if s.running > 0 {
+		return
+	}
+	e.active = nil
 	if s.closer != nil {
 		s.closer.Close()
 	}
-	s.emit(Event{Kind: kind, Count: s.count, Origin: s.origin})
+	result := &Result{TaskID: s.g.ID, Err: s.failure}
+	for _, f := range s.results {
+		result.Files = append(result.Files, f)
+	}
+	result.summarize(s.ending)
+	s.emit(Event{Kind: s.ending, Count: s.count, Origin: s.origin, Result: result})
 }
 func (e *Engine) Cancel() { e.CancelTask("") }
 func (e *Engine) CancelTask(task string) {
@@ -53,6 +71,9 @@ func (e *Engine) CancelTask(task string) {
 	}
 }
 func (e *Engine) arm(s *session) {
+	if s.slots == nil {
+		s.slots = make(chan struct{}, max(2, min(8, runtime.GOMAXPROCS(0))))
+	}
 	var t *time.Timer
 	t = time.AfterFunc(2*time.Minute, func() {
 		e.mu.Lock()
@@ -107,6 +128,7 @@ func (e *Engine) prepare(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 	var names []File
+	results := make(map[string]FileResult, len(o.Files))
 	for k, f := range o.Files {
 		if k == "" || f.ID != k || f.Size < 0 || f.Size > (1<<63-1)-s.m.total {
 			w.WriteHeader(400)
@@ -117,14 +139,20 @@ func (e *Engine) prepare(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(400)
 			return
 		}
+		results[k] = FileResult{File: f, State: Skipped}
 		if skip {
 			continue
 		}
 		names = append(names, f)
+		results[k] = FileResult{File: f, State: NotGranted}
 		s.m.total += f.Size
 		s.g.Tokens[k] = id()
 	}
 	if len(names) == 0 {
+		e.mu.Lock()
+		s.results = results
+		e.mu.Unlock()
+		outcome = "skipped"
 		w.WriteHeader(204)
 		return
 	}
@@ -165,12 +193,16 @@ func (e *Engine) prepare(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if skip {
+				results[k] = FileResult{File: f, State: Skipped}
 				delete(s.g.Tokens, k)
 				continue
 			}
 			s.m.total += f.Size
 		}
 		if len(s.g.Tokens) == 0 {
+			e.mu.Lock()
+			s.results = results
+			e.mu.Unlock()
 			outcome = "skipped"
 			w.WriteHeader(204)
 			return
@@ -203,6 +235,10 @@ func (e *Engine) prepare(w http.ResponseWriter, r *http.Request) {
 	s.timer.Stop()
 	e.arm(s)
 	s.m.start = time.Now()
+	s.results = results
+	for k := range s.g.Tokens {
+		s.results[k] = FileResult{File: s.files[k], State: Unsent}
+	}
 	s.closer = pendingCloser
 	accepted = true
 	s.emit(Event{Kind: "granted", Count: len(s.g.Tokens), Total: s.m.total})
@@ -213,9 +249,14 @@ func (e *Engine) upload(w http.ResponseWriter, r *http.Request) {
 	k := q.Get("fileId")
 	e.mu.Lock()
 	s := e.active
-	if s == nil || s.m.start.IsZero() || s.peer != ip(r) || q.Get("sessionId") != s.g.ID || q.Get("token") == "" || q.Get("token") != s.g.Tokens[k] {
+	if s == nil || s.ending != "" || s.m.start.IsZero() || s.peer != ip(r) || q.Get("sessionId") != s.g.ID || q.Get("token") == "" || q.Get("token") != s.g.Tokens[k] {
 		e.mu.Unlock()
 		w.WriteHeader(403)
+		return
+	}
+	if s.running >= cap(s.slots)*2 {
+		e.mu.Unlock()
+		w.WriteHeader(http.StatusTooManyRequests)
 		return
 	}
 	delete(s.g.Tokens, k)
@@ -225,19 +266,41 @@ func (e *Engine) upload(w http.ResponseWriter, r *http.Request) {
 		s.timer = nil
 	}
 	e.mu.Unlock()
-	status := e.receive(s, s.files[k], w, r)
+	status := 409
+	select {
+	case s.slots <- struct{}{}:
+		if s.ctx.Err() == nil {
+			status = e.receive(s, s.files[k], w, r)
+		}
+		<-s.slots
+	case <-s.ctx.Done():
+	case <-r.Context().Done():
+		status = 400
+	}
 	e.mu.Lock()
 	s.running--
+	item := FileResult{File: s.files[k], State: Saved}
 	if status != 200 {
-		e.finish(s, "failed")
+		item.State = Failed
+		item.Reason = http.StatusText(status)
+		s.failure = errors.New(item.Reason)
 	} else {
 		s.count++
-		if s.running == 0 && e.active == s {
-			if len(s.g.Tokens) == 0 {
-				e.finish(s, "completed")
-			} else {
-				e.arm(s)
-			}
+	}
+	if s.results == nil {
+		s.results = make(map[string]FileResult)
+	}
+	s.results[k] = item
+	if s.running == 0 {
+		switch {
+		case s.ending != "":
+			e.finish(s, s.ending)
+		case len(s.g.Tokens) > 0:
+			e.arm(s)
+		case s.failure != nil:
+			e.finish(s, "failed")
+		default:
+			e.finish(s, "completed")
 		}
 	}
 	e.mu.Unlock()
@@ -268,7 +331,7 @@ func (e *Engine) receive(s *session, f File, w http.ResponseWriter, r *http.Requ
 	if f.SHA != "" {
 		dst = io.MultiWriter(dst, hash)
 	}
-	buf := make([]byte, 64<<10)
+	buf := make([]byte, max(1, min(64<<10, f.Size)))
 	var size int64
 	for {
 		rc.SetReadDeadline(time.Now().Add(90 * time.Second))

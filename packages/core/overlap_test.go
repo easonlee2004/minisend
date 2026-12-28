@@ -55,7 +55,7 @@ func TestOverlap(t *testing.T) {
 	}
 	wr.Write([]byte("a"))
 	wr.Close()
-	if <-done != 200 || len(finals) != 1 || finals[0].Count != 2 || e.active != nil {
+	if <-done != 200 || len(finals) != 1 || finals[0].Count != 2 || finals[0].Result.Saved != 2 || e.active != nil {
 		t.Fatal(finals)
 	}
 }
