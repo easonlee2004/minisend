@@ -47,7 +47,7 @@ func (b *Bridge) Refresh()                           { b.c.Refresh() }
 func (b *Bridge) Connect(addr string) error          { return b.c.Connect(addr) }
 func (b *Bridge) Configure(cfg desktop.Config) error { return b.c.Configure(cfg) }
 func (b *Bridge) Select(key string)                  { b.c.Select(key) }
-func (b *Bridge) Edit(paths []string, action string) { b.c.Edit(paths, action) }
+func (b *Bridge) Remove(paths []string)              { b.c.Remove(paths) }
 func (b *Bridge) Send(key string) error              { return b.c.Send(key) }
 func (b *Bridge) Decide(id string, ids []string, dir, policy string) error {
 	return b.c.Decide(id, ids, dir, policy)

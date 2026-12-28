@@ -60,7 +60,7 @@ func TestDuplexSelection(t *testing.T) {
 		if err := os.Mkdir(dir, 0700); err != nil {
 			t.Fatal(err)
 		}
-		for _, name := range []string{"first.txt", "private.txt"} {
+		for _, name := range []string{"first.txt", "private.txt", "removed.txt"} {
 			if err := os.WriteFile(filepath.Join(dir, name), []byte(name), 0600); err != nil {
 				t.Fatal(err)
 			}
@@ -68,14 +68,28 @@ func TestDuplexSelection(t *testing.T) {
 		if err := c.Add([]string{dir, dir}, ""); err != nil {
 			t.Fatal(err)
 		}
-		if len(c.Snapshot().Items) != 2 {
+		if len(c.Snapshot().Items) != 3 {
 			t.Fatal("duplicate files")
 		}
+		removed := filepath.Join(dir, "removed.txt")
+		c.Remove([]string{removed})
+		if _, err := os.Stat(removed); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Add([]string{removed}, ""); err != nil || len(c.Snapshot().Items) != 3 {
+			t.Fatal("re-add failed", err)
+		}
+		c.Remove([]string{removed})
 	}
 	send(t, a, b)
 	send(t, b, a)
 	both := func(s State) bool { return s.Offer != nil && s.Send != nil }
 	sa, sb := await(t, a, both), await(t, b, both)
+	for _, offer := range []*Offer{sa.Offer, sb.Offer} {
+		if len(offer.Files) != 2 || offer.Files[1].Name != "album/private.txt" {
+			t.Fatal(offer.Files)
+		}
+	}
 	if err := a.Decide("stale", nil, "", ""); err == nil {
 		t.Fatal("stale reply accepted")
 	}
@@ -137,7 +151,7 @@ func TestConfigurationAndIdentity(t *testing.T) {
 	if err := os.WriteFile(f, []byte("test"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	err = transmit(t.Context(), c.engine, Peer{Addr: addr.String(), Key: strings.Repeat("0", 64)}, "x", []Item{{Path: f, Name: "pin.txt", Checked: true, Size: 4}})
+	err = transmit(t.Context(), c.engine, Peer{Addr: addr.String(), Key: strings.Repeat("0", 64)}, "x", []Item{{Path: f, Name: "pin.txt", Size: 4}})
 	if err == nil || !strings.Contains(err.Error(), "身份") {
 		t.Fatal(err)
 	}

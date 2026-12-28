@@ -162,7 +162,7 @@ func (c *Controller) Add(paths []string, key string) error {
 			return err
 		}
 		for _, f := range files {
-			items = append(items, Item{filepath.Join(filepath.Dir(base), filepath.FromSlash(f.Name)), f.Name, f.Size, true})
+			items = append(items, Item{filepath.Join(filepath.Dir(base), filepath.FromSlash(f.Name)), f.Name, f.Size})
 		}
 	}
 	c.mu.Lock()
@@ -184,7 +184,9 @@ func (c *Controller) Add(paths []string, key string) error {
 	c.changed()
 	return nil
 }
-func (c *Controller) Edit(paths []string, action string) {
+
+// Remove drops one file or the paths grouped under one folder in the UI.
+func (c *Controller) Remove(paths []string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	ids := map[string]bool{}
@@ -193,13 +195,9 @@ func (c *Controller) Edit(paths []string, action string) {
 	}
 	var out []Item
 	for _, it := range c.State.Items {
-		if ids[it.Path] {
-			if action == "remove" {
-				continue
-			}
-			it.Checked = action == "check"
+		if !ids[it.Path] {
+			out = append(out, it)
 		}
-		out = append(out, it)
 	}
 	c.State.Items = out
 	c.changed()
@@ -220,16 +218,13 @@ func (c *Controller) Send(key string) error {
 	if !peer.Online {
 		return errors.New("设备已离线，文件清单已保留")
 	}
-	var items []Item
+	items := append([]Item(nil), s.Items...)
 	var size int64
-	for _, it := range s.Items {
-		if it.Checked {
-			items = append(items, it)
-			size += it.Size
-		}
+	for _, it := range items {
+		size += it.Size
 	}
 	if len(items) == 0 {
-		return errors.New("请勾选文件")
+		return errors.New("请添加文件")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	c.cancelSend = cancel

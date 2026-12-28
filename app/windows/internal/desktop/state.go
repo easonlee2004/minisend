@@ -47,7 +47,6 @@ type Peer struct {
 type Item struct {
 	Path, Name string
 	Size       int64
-	Checked    bool
 }
 type State struct {
 	Version         uint64
