@@ -14,6 +14,7 @@ MiniSend 是用 Go 编写的局域网文件传输工具。Windows 提供桌面�
 | [app/android](app/android/README.md) | Android Studio 工程、Compose 客户端 `app/` 和 gomobile 桥接 `mobile/` |
 | [cli](cli/) | 独立命令行入口、请求确认和进度输出 |
 | [packages/core](packages/core/) | 设备发现、HTTPS、会话、事件和文件传输 |
+| [packages/core/tests](packages/core/tests/) | 核心传输测试和 Windows 性能基准脚本 |
 | [packages/platform](packages/platform/) | 文件源、接收目录、平台文件写入和设备身份 |
 
 以下命令均从仓库根目录执行。使用 Android Studio 时打开 `app/android/`，首次构建前按 [Android 构建说明](app/android/README.md#构建) 生成 AAR。
@@ -121,7 +122,7 @@ Pop-Location
 go test -race ./...
 # 可选的 16 MiB 和 512 MiB 本机传输测试
 $env:MINISEND_LARGE = "1"
-go test -count=1 -run TestStreaming -v ./packages/core
+go test -count=1 -run TestStreaming -v ./packages/core/tests
 Remove-Item Env:MINISEND_LARGE
 ```
 

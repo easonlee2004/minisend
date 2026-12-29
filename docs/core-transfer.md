@@ -49,13 +49,13 @@ Windows amd64，Ryzen 7 7700，16 个逻辑处理器，Go 1.27.5。对照为 e8e
 ## 可靠性检查
 
 - 旧版在两个有效上传重叠时复现空计时器崩溃。回归测试验证两个文件完成、重复令牌被拒绝且只产生一次终态。
-- 模拟对端验证了失败后继续、未授权项目排除、响应丢失、手动包含未知项、会话失效后未发送项和释放明细。模拟时钟覆盖过期计时器与发送上限。
+- 模拟对端验证了失败后继续、未授权项目排除、响应丢失、手动包含未知项、会话失效后未发送项和释放明细。虚拟时钟验证等待超时，本机 HTTPS 传输验证发送并发上限。
 - 同一引擎连续 60 批自发自收，每批 12 个文件。每 10 批取样，协程均为 3，进程句柄从 229 增至 237，最后三次持平。这是短时回归检查。
 - 10 GiB 扩展测试核对最终文件长度，耗时 9.64 秒，累计 Go 分配 0.49 MiB。此项不执行内容哈希，不与上表的峰值比较。
 
 ## 复现步骤
 
-在 Windows 仓库根目录运行。脚本使用 Go 的构建覆盖功能临时关闭自适应调节，以测量固定双并发。原始串行实现在提交 e8ea18d，使用该提交单独的工作目录运行相同的 TestBatchBaseline。
+在 Windows 仓库根目录运行。核心测试集中在 [packages/core/tests](../packages/core/tests/)，可用 `go test ./packages/core/...` 单独运行。脚本使用 Go 的构建覆盖功能临时关闭自适应调节，以测量固定双并发。复测原始串行实现时，在提交 e8ea18d 的独立工作目录中使用当时的测试路径。
 
 ```powershell
 go test -race -count=2 ./...
@@ -65,15 +65,15 @@ go test -race ./...
 go vet ./...
 Pop-Location
 
-./packages/core/bench-windows.ps1 -FixedTwo
-./packages/core/bench-windows.ps1
+./packages/core/tests/bench-windows.ps1 -FixedTwo
+./packages/core/tests/bench-windows.ps1
 $env:MINISEND_BENCH='1'
-go test -run TestBatchResources -count=1 -v ./packages/core
+go test -run TestBatchResources -count=1 -v ./packages/core/tests
 Remove-Item Env:MINISEND_BENCH
 
 # 10 GiB 扩展检查需要临时目录有足够空间
 $env:MINISEND_LARGE='1'
 $env:MINISEND_10G='1'
-go test -timeout 20m -run TestStreaming -count=1 -v ./packages/core
+go test -timeout 20m -run TestStreaming -count=1 -v ./packages/core/tests
 Remove-Item Env:MINISEND_LARGE,Env:MINISEND_10G
 ```

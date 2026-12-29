@@ -8,7 +8,7 @@ Push-Location $PSScriptRoot
 try {
     $flags = @()
     if ($FixedTwo) {
-        $source = (Resolve-Path scheduler.go).Path
+        $source = (Resolve-Path ../scheduler.go).Path
         $content = [IO.File]::ReadAllText($source)
         $line = 'w.observe(f.Size, item.err != nil, time.Now())'
         if (!$content.Contains($line)) { throw 'Update the scheduler overlay before measuring' }
