@@ -28,7 +28,7 @@ import {
   WifiOff,
   FileStack,
 } from "lucide-vue-next";
-type Item = { Name: string; Path: string; Size: number; Checked: boolean };
+type Item = { Name: string; Path: string; Size: number };
 type Rec = {
   Direction: string;
   Peer: string;
@@ -77,8 +77,6 @@ const s = ref<State>(),
   policy = ref("rename"),
   accept = ref<string[]>([]),
   prefix = ref(""),
-  selected = ref<string[]>([]),
-  anchor = ref(0),
   draft = ref<Config>(),
   previews = ref<Record<string, string>>({});
 const tabs = ["设备", "传输", "设置"],
@@ -100,8 +98,11 @@ async function sync() {
     const currentPaths = new Set(data.Items.map((i) => i.Path));
     for (const path of Object.keys(previews.value))
       if (!currentPaths.has(path)) delete previews.value[path];
-    if (!data.Items.some((it) => it.Name.startsWith(prefix.value)))
-      prefix.value = "";
+    while (
+      prefix.value &&
+      !data.Items.some((it) => it.Name.startsWith(prefix.value))
+    )
+      prefix.value = parentFolder(prefix.value);
   } catch (e) {
     error.value = String(e);
   }
@@ -123,7 +124,7 @@ const tasks = computed(() =>
 const target = computed(() =>
   s.value?.Peers?.find((p) => p.Key === s.value?.Target),
 );
-const batch = computed(() => s.value?.Items.filter((i) => i.Checked) ?? []);
+const batch = computed(() => s.value?.Items ?? []);
 const sum = (items: Item[]) => items.reduce((n, i) => n + i.Size, 0);
 const existing = ref<string[]>([]),
   checking = ref(false),
@@ -182,43 +183,13 @@ const rows = computed(() => {
   }
   return [...map.values()];
 });
-const edit = (items: Item[], action: string) =>
+const parentFolder = (path: string) =>
+  path.slice(0, path.lastIndexOf("/", path.length - 2) + 1);
+const remove = (row: Row) =>
   run(
-    "Edit",
-    items.map((it) => it.Path),
-    action,
+    "Remove",
+    row.items.map((it) => it.Path),
   );
-const toggle = (items: Item[]) =>
-  edit(items, items.every((x) => x.Checked) ? "uncheck" : "check");
-function choose(e: MouseEvent, row: Row, i: number) {
-  if (e.shiftKey)
-    selected.value = rows.value
-      .slice(Math.min(anchor.value, i), Math.max(anchor.value, i) + 1)
-      .map((x) => x.id);
-  else if (e.ctrlKey) {
-    selected.value = selected.value.includes(row.id)
-      ? selected.value.filter((x) => x !== row.id)
-      : [...selected.value, row.id];
-    anchor.value = i;
-  } else if (row.folder) prefix.value += row.name + "/";
-  else {
-    selected.value = [row.id];
-    anchor.value = i;
-  }
-}
-function remove() {
-  edit(
-    rows.value
-      .filter((r) => selected.value.includes(r.id))
-      .flatMap((r) => r.items),
-    "remove",
-  );
-  selected.value = [];
-}
-watch(prefix, () => {
-  selected.value = [];
-  anchor.value = 0;
-});
 async function apply(k: keyof Config, val: unknown) {
   if (await run("Configure", { ...s.value!.Config, [k]: val }))
     draft.value = { ...draft.value, [k]: s.value!.Config[k] } as Config;
@@ -244,12 +215,6 @@ function key(e: KeyboardEvent) {
     e.preventDefault();
     run("Paste");
   }
-  if (e.ctrlKey && e.key.toLowerCase() === "a") {
-    e.preventDefault();
-    edit(visible.value, "check");
-    selected.value = rows.value.map((r) => r.id);
-  }
-  if (e.key === "Delete" && !confirmAction.value) remove();
 }
 const preview = new IntersectionObserver((entries) =>
   entries.forEach(async (entry) => {
@@ -372,7 +337,8 @@ watch(
     <template v-else>
       <header>
         <strong
-          ><span class="logo"><img :src="logoMark" alt="" /></span>MiniSend</strong
+          ><span class="logo"><img :src="logoMark" alt="" /></span
+          >MiniSend</strong
         ><button
           v-for="(t, i) in tabs"
           :class="{ current: i === page }"
@@ -437,13 +403,7 @@ watch(
             <button
               v-if="prefix"
               aria-label="返回上一级"
-              @click="
-                prefix = prefix
-                  .split('/')
-                  .slice(0, -2)
-                  .map((x) => x + '/')
-                  .join('')
-              "
+              @click="prefix = parentFolder(prefix)"
             >
               <ArrowLeft />
             </button>
@@ -466,47 +426,14 @@ watch(
               </button>
             </div>
           </div>
-          <div v-if="visible.length" class="line toolbar">
-            <label class="grow"
-              ><input
-                type="checkbox"
-                :checked="visible.every((i) => i.Checked)"
-                :indeterminate="
-                  visible.some((i) => i.Checked) &&
-                  !visible.every((i) => i.Checked)
-                "
-                @change="toggle(visible)"
-              />全选{{ prefix ? "本目录" : "全部" }}</label
-            ><button :disabled="!selected.length" @click="remove">
-              移除选中项</button
-            ><button
-              @click="
-                edit(s.Items, 'remove');
-                selected = [];
-              "
-            >
-              清空
-            </button>
-          </div>
           <div v-if="rows.length" class="scroll">
             <div :class="s.Config.View">
-              <div v-for="(row, i) in rows" :key="prefix + row.id" class="unit">
-                <label class="pick"
-                  ><input
-                    type="checkbox"
-                    :aria-label="'勾选' + row.name"
-                    :checked="row.items.every((i) => i.Checked)"
-                    :indeterminate="
-                      row.items.some((i) => i.Checked) &&
-                      !row.items.every((i) => i.Checked)
-                    "
-                    @change="toggle(row.items)"
-                /></label>
-                <button
+              <div v-for="row in rows" :key="prefix + row.id" class="unit">
+                <component
+                  :is="row.folder ? 'button' : 'div'"
                   class="item"
                   :title="row.name"
-                  :class="{ chosen: selected.includes(row.id) }"
-                  @click="choose($event, row, i)"
+                  @click="row.folder && (prefix += row.name + '/')"
                 >
                   <span
                     class="art"
@@ -530,12 +457,17 @@ watch(
                   /></span>
                   <span class="grow">{{ row.name }}</span><small>{{
                     row.folder
-                      ? "已选 " +
-                        row.items.filter((i) => i.Checked).length +
-                        " / " +
-                        row.items.length
+                      ? row.items.length + " 个文件"
                       : size(sum(row.items))
                   }}</small>
+                </component>
+                <button
+                  class="remove-item"
+                  :aria-label="'移除 ' + row.name"
+                  title="从发送清单移除"
+                  @click="remove(row)"
+                >
+                  <X />
                 </button>
               </div>
             </div>
@@ -553,7 +485,7 @@ watch(
                     ? "设备已离线，请重新确认"
                     : "请选择接收设备"
               }}<small
-                >整批已选 {{ batch.length }} 个文件 ·
+                >待发送 {{ batch.length }} 个文件 ·
                 {{ size(sum(batch)) }}</small
               >
             </div>
@@ -752,7 +684,9 @@ watch(
           >
           <p v-if="cat === 3">自动发现局域网设备 · HTTPS</p>
           <template v-if="cat === 4"
-            ><h2><span class="logo"><img :src="logoMark" alt="" /></span> MiniSend</h2>
+            ><h2>
+              <span class="logo"><img :src="logoMark" alt="" /></span> MiniSend
+            </h2>
             <p>Windows 桌面预览版 · LocalSend v2</p>
             <small>github.com/easonlee2004/minisend</small></template
           >

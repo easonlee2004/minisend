@@ -35,52 +35,54 @@ class StationTest {
         instrumentation.waitForIdleSync()
     }
 
-    @Test fun selectionSurvivesBackAndManagementDoesNotChangeBatch() {
+    @Test fun removeItemsFromBothViewsAndHome() {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             awaitText("查看清单 ›")
             val model = checkNotNull(TransferService.instance)
-            val files = listOf("a.txt", "b.txt").map { Source(Uri.EMPTY, it, 10, "旅行/$it") }
+            val files = listOf("旅行/照片/a.txt", "旅行/b.txt", "旅行/c.txt", "d.txt").map {
+                Source(Uri.EMPTY, it.substringAfterLast('/'), 10, it)
+            }
+            val oldGrid = model.grid
             scenario.onActivity {
                 check(model.files.isEmpty())
+                model.grid = false
                 model.files.addAll(files)
-                files.forEach { model.checked[it] = true }
-            }
-            fun back() {
-                scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
-                instrumentation.waitForIdleSync()
             }
             try {
+                awaitText("待发送 4 个文件 · 40 B")
                 tap("查看清单 ›")
                 tap("旅行")
-                tap("a.txt")
-                tap("b.txt", AccessibilityNodeInfo.ACTION_LONG_CLICK)
-                awaitText("移出清单")
-                check(find(automation.rootInActiveWindow, "清空清单") == null)
-                tap("移出清单")
-                awaitText("移出所选的 1 项？")
+                tap("照片")
+                awaitText("待发送 4 个文件 · 40 B")
+                tap("移除 a.txt")
+                awaitText("旅行/")
+                awaitText("待发送 3 个文件 · 30 B")
+                scenario.onActivity { assertEquals(files.drop(1), model.files.toList()) }
+                tap("网格")
+                awaitText("列表")
                 tap("返回")
-                awaitText("移出清单")
-                back()
-                awaitText("返回")
-                back()
-                awaitText("已选 1/2")
-                back()
+                awaitText("全部文件")
+                tap("移除 旅行")
+                awaitText("待发送 1 个文件 · 10 B")
+                scenario.onActivity { assertEquals(listOf(files.last()), model.files.toList()) }
+                tap("完成")
                 awaitText("查看清单 ›")
-                awaitText("已选 1/2")
+                tap("移除 d.txt")
+                awaitText("添加文件开始发送")
                 scenario.onActivity {
-                    assertEquals(files, model.files.toList())
-                    assertEquals(setOf(files.last()), model.checked.keys.toSet())
+                    check(model.files.isEmpty() && !model.canSend && !model.checklist)
+                    model.files.addAll(files)
                 }
-                tap("传输")
-                tap("历史记录")
-                back()
-                awaitText("已选 1/2")
+                tap("移除 旅行")
+                awaitText("待发送 1 个文件 · 10 B")
+                scenario.onActivity { check(!model.checklist) }
             } finally {
                 scenario.onActivity {
                     model.files.removeAll(files.toSet())
-                    files.forEach { model.checked.remove(it) }
                     model.checklist = false
-                    model.historyTab = false
+                    model.checklistPath = ""
+                    model.grid = oldGrid
+                    model.prefs.edit().putBoolean("grid", oldGrid).apply()
                 }
             }
         }

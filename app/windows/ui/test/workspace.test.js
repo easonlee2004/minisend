@@ -22,7 +22,6 @@ beforeEach(() => {
       Path: Name,
       Name,
       Size: 5,
-      Checked: true,
     })),
   };
   runtime.On.mockImplementation((name, cb) => {
@@ -46,6 +45,37 @@ it("retains the entire batch when navigating a subfolder", async () => {
   await wrapper.get("footer button").trigger("click");
   expect(runtime.ByName).toHaveBeenCalledWith("main.Bridge.Send", "k");
 });
+it.each(["grid", "list"])(
+  "removes one entry immediately in %s",
+  async (view) => {
+    state.Config.View = view;
+    state.Items[0].Name = "album/trip/first.txt";
+    state.Items.push({ Name: "album/keep", Path: "keep", Size: 3 });
+    runtime.ByName.mockImplementation(async (name, paths) => {
+      if (name.endsWith(".Snapshot")) return structuredClone(state);
+      if (name.endsWith(".Remove")) {
+        state.Items = state.Items.filter((item) => !paths.includes(item.Path));
+        state.Version++;
+      }
+    });
+    await open();
+    expect(wrapper.find('input[type="checkbox"]').exists()).toBe(false);
+    async function click(selector) {
+      await wrapper.get(selector).trigger("click");
+      await flushPromises();
+    }
+    await click('[title="album"]');
+    await click('[title="trip"]');
+    await click('[aria-label="移除 first.txt"]');
+    expect(wrapper.get('[title="keep"]').exists()).toBe(true);
+    expect(wrapper.get("footer").text()).toContain("2 个文件 · 8 B");
+    await click('[aria-label="返回上一级"]');
+    await click('[aria-label="移除 album"]');
+    expect(wrapper.findAll(".item")).toHaveLength(1);
+    await click('[aria-label="移除 other.txt"]');
+    expect(wrapper.get("footer button").element.disabled).toBe(true);
+  },
+);
 it("blocks stale targets and waits for reconfirmation even after recovery", async () => {
   await open();
   for (const online of [false, true]) {

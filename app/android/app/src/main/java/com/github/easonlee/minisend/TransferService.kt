@@ -125,7 +125,7 @@ internal class TransferModel(val service: TransferService, val scope: CoroutineS
     var selected by mutableStateOf<Peer?>(null)
     val peers = mutableStateMapOf<String,Peer>()
     val files = mutableStateListOf<Source>()
-    val checked = mutableStateMapOf<Source,Boolean>()
+    var checklistPath by mutableStateOf("")
     val tasks = mutableStateMapOf<String,Task>()
     val history = mutableStateListOf<String>()
     private var server: Node? = null
@@ -136,7 +136,7 @@ internal class TransferModel(val service: TransferService, val scope: CoroutineS
     private val main = Handler(Looper.getMainLooper())
     private val localCancels = mutableSetOf<String>()
     val active get() = tasks.values.filterNot { it.ended }
-    val canSend get() = selected != null && checked.isNotEmpty() && active.none { it.send } && !restarting
+    val canSend get() = selected != null && files.isNotEmpty() && active.none { it.send } && !restarting
     var loading by mutableIntStateOf(0)
     val staging = File(service.cacheDir, "receive").apply { mkdirs() }
 
@@ -343,7 +343,6 @@ internal class TransferModel(val service: TransferService, val scope: CoroutineS
                         val path=if(directory) root+"/"+item.path.substringAfter('/') else root
                         val added=item.copy(path=path)
                         files.add(added)
-                        checked[added]=true
                     }
                 }
             } catch (e: Exception) { message="添加失败 · "+e.message }
@@ -355,7 +354,7 @@ internal class TransferModel(val service: TransferService, val scope: CoroutineS
         val node=server ?: return
         val target=selected ?: return
         if (!canSend || loading>0) return
-        val batch=files.filter { it in checked }
+        val batch=files.toList()
         val id=java.util.UUID.randomUUID().toString()
         val task=Task(id,true,target.name,batch.size,batch.sumOf { it.size.coerceAtLeast(0) },"准备发送")
         tasks[id]=task

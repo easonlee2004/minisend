@@ -144,8 +144,7 @@ button.primary:hover:not(:disabled) {
 }
 header button,
 aside button,
-.seg button,
-.toolbar button {
+.seg button {
   border-color: transparent;
   background: transparent;
 }
@@ -225,15 +224,9 @@ h2 {
   min-height: 28px;
   padding: 4px 9px;
 }
-.toolbar,
 footer {
   border-top: 1px solid var(--border);
   padding-top: 10px;
-}
-.toolbar {
-  padding: 4px 0;
-  border-bottom: 1px solid var(--border);
-  font-size: 13px;
 }
 input[type="checkbox"] {
   accent-color: var(--blue);
@@ -258,6 +251,10 @@ input[type="checkbox"] {
   min-width: 0;
 }
 .item {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  font-size: 13px;
   width: 100%;
   border: 0;
   border-radius: 8px;
@@ -265,7 +262,7 @@ input[type="checkbox"] {
   background: transparent;
   text-align: left;
 }
-.item:hover {
+button.item:hover {
   box-shadow: 0 2px 5px #183f6826;
 }
 .grid .item {
@@ -278,13 +275,21 @@ input[type="checkbox"] {
 .grid small {
   padding: 0 10px;
 }
-.grid .pick {
+.remove-item {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+}
+.grid .remove-item {
   position: absolute;
   top: 6px;
-  left: 6px;
+  right: 6px;
   background: var(--paper);
-  padding: 5px;
-  border-radius: 6px;
+  box-shadow: 0 1px 4px #183f6826;
 }
 .art {
   display: grid;
