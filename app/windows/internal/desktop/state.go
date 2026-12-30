@@ -10,6 +10,7 @@ import (
 	"io"
 	"minisend/packages/core"
 	"minisend/packages/platform"
+	"minisend/packages/transfer"
 	"net"
 	"os"
 	"path/filepath"
@@ -21,20 +22,29 @@ import (
 
 type Config struct {
 	Name, Dir, Policy, Theme, Notify, View string
-	Port                                   int
+	Port, Limit                            int
 	Exit                                   bool
 }
 type Record struct {
 	Direction, Peer, Result string
+	TaskID                  string
+	Saved, Denied           int
 	When                    time.Time
 	Count                   int
 	Total                   int64
 }
 type Task struct {
 	Record
-	ID, File string
-	Bytes    int64
-	Speed    float64
+	ID, File                           string
+	Bytes                              int64
+	Speed                              float64
+	Remaining, Updated                 int64
+	Retry, Retryable, Unknown, Granted bool
+	Issues                             []transfer.Issue
+	Message                            string
+	attempt                            string
+	baseBytes                          int64
+	baseSaved                          int
 }
 type Offer struct {
 	ID, Peer string
@@ -47,17 +57,18 @@ type Peer struct {
 type Item struct {
 	Path, Name string
 	Size       int64
+	stamp      string
 }
 type State struct {
-	Version         uint64
-	Config          Config
-	History         []Record
-	Peers           []Peer
-	Target, Problem string
-	Items           []Item
-	Offer           *Offer
-	Send, Receive   *Task
-	Waiting         bool
+	Version           uint64
+	Config            Config
+	History           []Record
+	Peers             []Peer
+	Target, Problem   string
+	Items             []Item
+	Offer             *Offer
+	Send, Receive     *Task
+	Queue, Exceptions []Task
 }
 type Controller struct {
 	mu         sync.Mutex
@@ -76,6 +87,8 @@ type Controller struct {
 	switching  bool
 	sends      sync.WaitGroup
 	localOnly  bool
+	queue      []*job
+	failed     map[string]*job
 }
 
 func New(dir string) (*Controller, error) {
@@ -116,6 +129,19 @@ func (c *Controller) Snapshot() State {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	s := c.State
+	s.Exceptions = append([]Task{}, s.Exceptions...)
+	s.Queue = []Task{}
+	for _, j := range c.queue {
+		t := j.card
+		t.Result = "等待发送"
+		if t.Retry {
+			t.Result = "等待重发"
+		}
+		t.Issues = nil
+		t.Retryable = false
+		t.Message = ""
+		s.Queue = append(s.Queue, t)
+	}
 	if s.Send != nil {
 		v := *s.Send
 		s.Send = &v
@@ -168,7 +194,18 @@ func (c *Controller) finish(t *Task, result string) {
 	r := t.Record
 	r.When = time.Now()
 	r.Result = result
-	c.State.History = append([]Record{r}, c.State.History...)
+	r.TaskID = t.ID
+	history := []Record{r}
+	for _, old := range c.State.History {
+		if t.ID == "" || old.TaskID != t.ID || old.Direction != r.Direction {
+			history = append(history, old)
+		}
+	}
+	c.State.History = history
+	if r.Direction == "receive" && (result == "失败" || result == "部分完成" || result == "超时" || result == "对方已取消") {
+		t.Record = r
+		c.State.Exceptions = append(c.State.Exceptions, *t)
+	}
 	if err := c.save("history", c.State.History); err != nil {
 		c.State.Problem = err.Error()
 	}
@@ -191,7 +228,7 @@ func (c *Controller) event(v core.Event) {
 		c.remember(v.Peer, v.Name, v.Fingerprint)
 		return
 	case "request":
-		if c.switching || s.Waiting || s.Receive != nil {
+		if c.switching || s.Receive != nil {
 			v.Reply <- false
 			return
 		}
@@ -204,7 +241,22 @@ func (c *Controller) event(v core.Event) {
 	if v.Direction == "send" {
 		t = s.Send
 	}
-	if t == nil || t.ID != v.TaskID {
+	if t == nil || (t.attempt != "" && t.attempt != v.TaskID) || (t.attempt == "" && t.ID != v.TaskID) {
+		return
+	}
+	if v.Result != nil && v.Direction == "receive" {
+		report := transfer.Receive(v.Result)
+		if len(v.Result.Files) > 0 {
+			t.apply(report)
+		}
+		result := map[string]string{"completed": "已完成", "failed": "失败", "timeout": "超时", "cancelled": "已取消", "partial": "部分完成", "skipped": "已跳过"}[v.Kind]
+		if v.Kind == "cancelled" && v.Origin == "remote" {
+			result = "对方已取消"
+		}
+		if v.Count > 0 && v.Kind != "completed" {
+			result = "部分完成"
+		}
+		c.finish(t, result)
 		return
 	}
 	switch v.Kind {
@@ -213,13 +265,19 @@ func (c *Controller) event(v core.Event) {
 	case "waiting":
 		t.Result = "等待对方确认"
 	case "granted":
-		t.Count = v.Count
-		t.Total = v.Total
+		if !t.Granted {
+			t.Denied = max(0, t.Count-v.Count)
+			t.Count = v.Count
+			t.Total = v.Total
+			t.Granted = true
+		}
 		t.Result = "传输中"
 	case "progress":
-		t.Bytes = v.Bytes
-		t.Total = v.Total
-		t.Speed = float64(v.Bytes) / v.Elapsed.Seconds()
+		t.Bytes = t.baseBytes + v.Unique
+		t.Saved = t.baseSaved + v.Saved
+		t.Speed = v.Speed
+		t.Remaining = max(0, v.Total-v.Bytes)
+		t.Updated = time.Now().UnixMilli()
 	case "sending", "receiving":
 		t.File = v.Name
 		t.Result = "传输中"
@@ -300,7 +358,6 @@ func (c *Controller) Cancel(id string) {
 		e.CancelTask(id)
 	}
 }
-func (c *Controller) Wait() { c.mu.Lock(); defer c.mu.Unlock(); c.State.Waiting = true; c.changed() }
 
 // StartDesktop lets the stock LocalSend client coexist on the first launch.
 // A user-configured port is never changed silently.
@@ -363,6 +420,7 @@ func (c *Controller) start(cfg Config, l net.Listener) {
 func (c *Controller) Close() {
 	c.mu.Lock()
 	c.switching = true
+	c.queue = nil
 	stop, done := c.stop, c.served
 	if c.cancelSend != nil {
 		c.cancelSend()
@@ -378,6 +436,9 @@ func (c *Controller) Configure(cfg Config) error {
 	c.serial.Lock()
 	defer c.serial.Unlock()
 	cfg.Name = strings.TrimSpace(cfg.Name)
+	if cfg.Limit < 0 || cfg.Limit > 32 {
+		return errors.New("并发上限应为 1 至 32")
+	}
 	if cfg.Name == "" || cfg.Port < 1 || cfg.Port > 65535 || !filepath.IsAbs(cfg.Dir) {
 		return errors.New("请检查名称、目录和端口")
 	}

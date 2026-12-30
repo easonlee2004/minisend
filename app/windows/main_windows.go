@@ -52,6 +52,9 @@ func (b *Bridge) Send(key string) error              { return b.c.Send(key) }
 func (b *Bridge) Decide(id string, ids []string, dir, policy string) error {
 	return b.c.Decide(id, ids, dir, policy)
 }
+func (b *Bridge) Retry(id string, unknown bool) error        { return b.c.Retry(id, unknown) }
+func (b *Bridge) Dequeue(id string, restore bool) error      { return b.c.Dequeue(id, restore) }
+func (b *Bridge) DismissTask(id string)                      { b.c.DismissTask(id) }
 func (b *Bridge) Cancel(id string)                           { b.c.Cancel(id) }
 func (b *Bridge) Clear(index int, when string) error         { return b.c.Clear(index, when) }
 func (b *Bridge) Dismiss()                                   { b.c.Problem(nil) }
@@ -208,14 +211,13 @@ func (b *Bridge) exit() {
 			b.app.Quit()
 		}
 	}
-	if s.Send == nil && s.Receive == nil {
+	if s.Send == nil && s.Receive == nil && len(s.Queue) == 0 {
 		quit()
 		return
 	}
 	d := b.app.Dialog.Question().SetTitle("退出 MiniSend").SetMessage("仍有传输任务。立即退出会取消未完成的传输，已保存的文件将保留。")
-	d.AddButton("立即退出").OnClick(quit)
-	d.AddButton("传输完成后退出").OnClick(b.c.Wait)
-	d.AddButton("取消退出").SetAsDefault().OnClick(func() {})
+	d.AddButton("退出").OnClick(quit)
+	d.AddButton("取消").SetAsDefault().OnClick(func() {})
 	d.Show()
 }
 func (b *Bridge) observe(ctx context.Context) {
@@ -229,10 +231,6 @@ func (b *Bridge) observe(ctx context.Context) {
 		}
 		s := b.c.Snapshot()
 		b.app.Event.Emit("changed", s.Version)
-		if s.Waiting && s.Receive == nil && s.Send == nil {
-			application.InvokeAsync(b.exit)
-			return
-		}
 		id := ""
 		if s.Offer != nil {
 			id = s.Offer.ID

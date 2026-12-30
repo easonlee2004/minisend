@@ -3,6 +3,7 @@ package desktop
 import (
 	"bytes"
 	"minisend/packages/core"
+	"minisend/packages/transfer"
 	"net"
 	"os"
 	"path/filepath"
@@ -151,9 +152,9 @@ func TestConfigurationAndIdentity(t *testing.T) {
 	if err := os.WriteFile(f, []byte("test"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	err = transmit(t.Context(), c.engine, Peer{Addr: addr.String(), Key: strings.Repeat("0", 64)}, "x", []Item{{Path: f, Name: "pin.txt", Size: 4}})
-	if err == nil || !strings.Contains(err.Error(), "身份") {
-		t.Fatal(err)
+	report := transfer.New([]transfer.Input{{Name: "pin.txt", Size: 4}}).Run(t.Context(), c.engine, "x", addr.String(), strings.Repeat("0", 64), 0, false, func(int) (string, string, error) { return transfer.Disk(f) })
+	if !strings.Contains(report.Message, "身份") {
+		t.Fatal(report)
 	}
 	if c.Snapshot().Offer != nil {
 		t.Fatal("unexpected offer")
@@ -219,5 +220,70 @@ func TestLoopbackOnly(t *testing.T) {
 	defer l.Close()
 	if !l.Addr().(*net.TCPAddr).IP.IsLoopback() {
 		t.Fatal("test listener escaped loopback")
+	}
+}
+
+func TestQueueAndRetry(t *testing.T) {
+	a, b := testController(t), testController(t)
+	addr := net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: b.State.Config.Port}
+	if err := a.Connect(addr.String()); err != nil {
+		t.Fatal(err)
+	}
+	add := func(name string) string {
+		path := filepath.Join(t.TempDir(), name)
+		if err := os.WriteFile(path, []byte(name), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := a.Add([]string{path}, ""); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	add("first")
+	send(t, a, b)
+	offer := func() *Offer { return await(t, b, func(s State) bool { return s.Offer != nil }).Offer }
+	first := offer()
+	add("second")
+	send(t, a, b)
+	s := a.Snapshot()
+	if len(s.Queue) != 1 || len(s.Items) != 0 {
+		t.Fatal(s)
+	}
+	add("third")
+	if err := a.Dequeue(s.Queue[0].ID, true); err != nil || len(a.Snapshot().Items) != 2 {
+		t.Fatal(err)
+	}
+	send(t, a, b)
+	if err := b.Decide(first.ID, nil, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	second := offer()
+	s = await(t, a, func(s State) bool { return len(s.Exceptions) == 1 })
+	id := s.Exceptions[0].ID
+	if err := a.Retry(id, false); err != nil {
+		t.Fatal(err)
+	}
+	if a.Retry(id, false) == nil {
+		t.Fatal("duplicate retry")
+	}
+	if err := a.Dequeue(id, false); err != nil || len(a.Snapshot().Exceptions) != 1 {
+		t.Fatal(err)
+	}
+	if err := a.Retry(id, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Decide(second.ID, []string{second.Files[0].ID}, b.State.Config.Dir, "rename"); err != nil {
+		t.Fatal(err)
+	}
+	third := offer()
+	if len(third.Files) != 1 || third.Files[0].Name != "first" {
+		t.Fatal(third)
+	}
+	if err := b.Decide(third.ID, []string{third.Files[0].ID}, b.State.Config.Dir, "rename"); err != nil {
+		t.Fatal(err)
+	}
+	s = await(t, a, func(s State) bool { return s.Send == nil })
+	if len(s.Exceptions) != 0 || len(s.History) != 2 || s.History[0].TaskID != id || s.History[0].Saved != 1 || s.History[1].Denied != 1 {
+		t.Fatal(s)
 	}
 }

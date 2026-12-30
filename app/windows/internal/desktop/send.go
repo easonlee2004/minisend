@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"minisend/packages/core"
 	"minisend/packages/platform"
+	"minisend/packages/transfer"
 	"net"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -162,7 +164,12 @@ func (c *Controller) Add(paths []string, key string) error {
 			return err
 		}
 		for _, f := range files {
-			items = append(items, Item{filepath.Join(filepath.Dir(base), filepath.FromSlash(f.Name)), f.Name, f.Size})
+			path := filepath.Join(filepath.Dir(base), filepath.FromSlash(f.Name))
+			_, stamp, err := transfer.Disk(path)
+			if err != nil {
+				return err
+			}
+			items = append(items, Item{path, f.Name, f.Size, stamp})
 		}
 	}
 	c.mu.Lock()
@@ -202,11 +209,20 @@ func (c *Controller) Remove(paths []string) {
 	c.State.Items = out
 	c.changed()
 }
+
+type job struct {
+	peer    Peer
+	items   []Item
+	batch   *transfer.Batch
+	card    Task
+	unknown bool
+}
+
 func (c *Controller) Send(key string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	s := &c.State
-	if c.switching || s.Waiting || s.Send != nil || key == "" || s.Target != key || c.engine == nil {
+	if c.switching || key == "" || key != s.Target || c.engine == nil {
 		return errors.New("无法发送，请重新确认")
 	}
 	var peer Peer
@@ -218,76 +234,147 @@ func (c *Controller) Send(key string) error {
 	if !peer.Online {
 		return errors.New("设备已离线，文件清单已保留")
 	}
-	items := append([]Item(nil), s.Items...)
-	var size int64
-	for _, it := range items {
-		size += it.Size
-	}
-	if len(items) == 0 {
+	if len(s.Items) == 0 {
 		return errors.New("请添加文件")
 	}
+	var inputs []transfer.Input
+	var total int64
+	for _, f := range s.Items {
+		inputs = append(inputs, transfer.Input{Name: f.Name, Size: f.Size, Stamp: f.stamp})
+		total += f.Size
+	}
+	id := fmt.Sprintf("send-%d", time.Now().UnixNano())
+	t := Task{ID: id, Record: Record{Direction: "send", Peer: peer.Name, Count: len(inputs), Total: total}}
+	j := &job{peer: peer, items: s.Items, batch: transfer.New(inputs), card: t}
+	s.Items = nil
+	c.queue = append(c.queue, j)
+	c.pump()
+	return nil
+}
+
+func (c *Controller) Retry(id string, unknown bool) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	j := c.failed[id]
+	if c.switching || c.engine == nil || j == nil || !j.card.Retryable {
+		return errors.New("任务不可重发")
+	}
+	if !unknown && j.card.Unknown && !slices.ContainsFunc(j.card.Issues, func(i transfer.Issue) bool { return i.State == "failed" || i.State == "unsent" }) {
+		return errors.New("请先确认结果未知的文件")
+	}
+	for _, p := range c.State.Peers {
+		if p.Online && p.Key == j.peer.Key {
+			j.peer = p
+			break
+		}
+	}
+	c.dismiss(id)
+	j.unknown = unknown
+	j.card.Retry = true
+	c.queue = append(c.queue, j)
+	c.pump()
+	return nil
+}
+func (c *Controller) dismiss(id string) {
+	delete(c.failed, id)
+	c.State.Exceptions = slices.DeleteFunc(c.State.Exceptions, func(t Task) bool { return t.ID == id })
+}
+func (c *Controller) DismissTask(id string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.dismiss(id)
+	c.changed()
+}
+func (c *Controller) restore(j *job) {
+	if c.failed == nil {
+		c.failed = map[string]*job{}
+	}
+	j.card.Retry = false
+	c.failed[j.card.ID] = j
+	c.State.Exceptions = append(c.State.Exceptions, j.card)
+}
+func (c *Controller) Dequeue(id string, restore bool) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for i, j := range c.queue {
+		if j.card.ID != id {
+			continue
+		}
+		c.queue = slices.Delete(c.queue, i, i+1)
+		if j.card.Retry {
+			c.restore(j)
+		} else if restore {
+			seen := map[string]bool{}
+			for _, f := range c.State.Items {
+				seen[strings.ToLower(f.Path)] = true
+			}
+			for _, f := range j.items {
+				if !seen[strings.ToLower(f.Path)] {
+					c.State.Items = append(c.State.Items, f)
+				}
+			}
+		}
+		c.changed()
+		return nil
+	}
+	return errors.New("任务已离开等待队列")
+}
+
+// Called under the controller lock. Only the running attempt owns the ledger.
+func (c *Controller) pump() {
+	c.changed()
+	if c.switching || c.State.Send != nil || len(c.queue) == 0 {
+		return
+	}
+	j := c.queue[0]
+	c.queue = slices.Delete(c.queue, 0, 1)
+	t := j.card
+	t.Result = "校验设备"
+	t.Issues = nil
+	t.Message = ""
+	t.Retryable = false
+	t.attempt = fmt.Sprintf("%s-%d", t.ID, time.Now().UnixNano())
+	t.baseBytes = t.Bytes
+	t.baseSaved = t.Saved
+	c.State.Send = &t
+	limit := c.State.Config.Limit
 	ctx, cancel := context.WithCancel(context.Background())
 	c.cancelSend = cancel
-	t := &Task{ID: fmt.Sprintf("send-%d", time.Now().UnixNano()), Record: Record{Direction: "send", Peer: peer.Name, Count: len(items), Total: size, Result: "校验设备"}}
-	s.Send = t
-	c.changed()
 	c.sends.Add(1)
 	go func(e *core.Engine) {
 		defer c.sends.Done()
 		defer cancel()
-		err := transmit(ctx, e, peer, t.ID, items)
+		report := j.batch.Run(ctx, e, t.attempt, j.peer.Addr, j.peer.Key, limit, j.unknown, func(i int) (string, string, error) { return transfer.Disk(j.items[i].Path) })
 		c.mu.Lock()
 		defer c.mu.Unlock()
-		result := "已完成"
-		if t.Result == "已跳过" {
-			result = t.Result
-		}
-		if err != nil {
-			result = "失败"
-			if ctx.Err() != nil {
-				result = "已取消"
-			} else {
-				if t.Result == "部分完成" {
-					result = t.Result
-				}
-				s.Problem = err.Error()
-				if errors.Is(err, errOffline) {
-					if v := c.addresses[peer.Addr]; v.Key == peer.Key {
-						v.Online = false
-						c.addresses[peer.Addr] = v
-						c.rebuild()
-					}
-				}
+		t.apply(report)
+		if report.Message == transfer.Offline.Error() {
+			if v := c.addresses[j.peer.Addr]; v.Key == j.peer.Key {
+				v.Online = false
+				c.addresses[v.Addr] = v
+				c.rebuild()
 			}
 		}
-		c.finish(t, result)
+		if len(t.Issues) > 0 && (report.Status != "已取消" || t.Unknown || t.Retry) {
+			j.card = t
+			j.card.Result = report.Status
+			c.restore(j)
+		}
+		c.finish(&t, report.Status)
+		c.pump()
 	}(c.engine)
-	return nil
 }
-
-var errOffline = errors.New("目标离线或身份已变化，请重新确认")
-
-func transmit(ctx context.Context, e *core.Engine, p Peer, id string, items []Item) error {
-	probe, stop := context.WithTimeout(ctx, 3*time.Second)
-	defer stop()
-	d, err := e.ProbePinned(probe, p.Addr, p.Key)
-	if err != nil {
-		return fmt.Errorf("%w: %v", errOffline, err)
-	}
-	if normalize(d.Fingerprint) != p.Key {
-		return fmt.Errorf("%w: 目标身份已变化，请重新选择", errOffline)
-	}
-	files := make([]core.Source, 0, len(items))
-	for _, it := range items {
-		src, err := platform.Sources([]string{it.Path})
-		if err != nil {
-			return err
-		}
-		if len(src) != 1 || src[0].Size != it.Size {
-			return errors.New("文件已变化，请重新添加")
-		}
-		src[0].Name = it.Name
-		files = append(files, src[0])
-	}
-	return e.Send(ctx, core.Transfer{TaskID: id, Target: p.Addr, Fingerprint: p.Key, Files: files}).Err
+func (t *Task) apply(r transfer.Report) {
+	t.Saved = r.Saved
+	t.Count = r.Count
+	t.Total = r.Total
+	t.Denied = r.Denied
+	t.Bytes = r.Bytes
+	t.Speed = 0
+	t.File = ""
+	t.Unknown = r.Unknown
+	t.Retryable = r.Retryable
+	t.Issues = r.Issues
+	t.Message = r.Message
+	t.Granted = r.Granted
 }
