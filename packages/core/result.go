@@ -43,13 +43,17 @@ type Result struct {
 
 func (r *Result) Release() { *r = Result{} }
 
+func (f FileResult) CanResend(includeUnknown bool) bool {
+	return f.State == Failed || f.State == Unsent || f.State == Unknown && includeUnknown
+}
+
 // Resend builds a new offer, never retaining paths beyond the result lifetime.
 // The caller resolves fresh sources (including mobile URIs) by original ID.
 // Only pass includeUnknown after explicit confirmation of the duplicate risk.
 func (r Result) Resend(includeUnknown bool, resolve func(File) (Source, error)) ([]Source, error) {
 	var batch []Source
 	for _, item := range r.Files {
-		if item.State != Failed && item.State != Unsent && !(item.State == Unknown && includeUnknown) {
+		if !item.CanResend(includeUnknown) {
 			continue
 		}
 		if resolve == nil {
