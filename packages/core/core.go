@@ -74,6 +74,9 @@ type Decision struct {
 }
 type Event struct {
 	Result                                *Result
+	Unique                                int64 // bytes beyond previous high-water marks in this attempt
+	Saved                                 int
+	Speed                                 float64
 	Origin                                string
 	TaskID, Direction, Fingerprint, Alias string
 	Decide                                chan<- Decision
@@ -179,23 +182,49 @@ func call(ctx context.Context, c *http.Client, target, route string, body io.Rea
 
 type meter struct {
 	sync.Mutex
-	task, direction string
-	e               *Engine
-	start, last     time.Time
-	done, total     int64
-	closed          bool
+	task, direction     string
+	e                   *Engine
+	start, last         time.Time
+	done, total, unique int64
+	saved               int
+	rate                rateWindow
+	closed              bool
+}
+
+// A short moving window avoids averaging against time spent awaiting permission.
+type sample struct {
+	at    time.Time
+	bytes int64
+}
+type rateWindow []sample
+
+func (w *rateWindow) observe(now time.Time, n int64) float64 {
+	for len(*w) > 0 && now.Sub((*w)[0].at) > 4*time.Second {
+		*w = (*w)[1:]
+	}
+	*w = append(*w, sample{now, n})
+	first := (*w)[0]
+	if d := now.Sub(first.at); d >= 200*time.Millisecond {
+		return float64(n-first.bytes) / d.Seconds()
+	}
+	return 0
 }
 
 func (m *meter) Write(b []byte) (int, error) {
+	m.add(int64(len(b)), int64(len(b)), 0)
+	return len(b), nil
+}
+func (m *meter) add(n, unique int64, saved int) {
 	m.Lock()
 	defer m.Unlock()
 	if m.closed {
-		return len(b), nil
+		return
 	}
-	m.done += int64(len(b))
-	if time.Since(m.last) > 200*time.Millisecond || m.done == m.total {
+	m.done += n
+	m.unique += unique
+	m.saved += saved
+	if time.Since(m.last) > 200*time.Millisecond || (n > 0 && m.done == m.total) {
 		m.last = time.Now()
-		m.e.emit(Event{Kind: "progress", TaskID: m.task, Direction: m.direction, Bytes: m.done, Total: m.total, Elapsed: max(time.Since(m.start), time.Microsecond)})
+		m.e.emit(Event{Kind: "progress", TaskID: m.task, Direction: m.direction, Bytes: m.done, Total: m.total, Unique: m.unique, Saved: m.saved, Speed: m.rate.observe(m.last, m.done), Elapsed: max(time.Since(m.start), time.Microsecond)})
 	}
-	return len(b), nil
 }

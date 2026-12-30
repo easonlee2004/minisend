@@ -296,6 +296,9 @@ func (e *Engine) upload(w http.ResponseWriter, r *http.Request) {
 	if s.results == nil {
 		s.results = make(map[string]FileState)
 	}
+	if state == Saved {
+		s.m.add(0, 0, 1)
+	}
 	s.results[k] = state
 	if s.running == 0 {
 		switch {

@@ -8,6 +8,8 @@ type Transfer struct {
 	TaskID, Target, Fingerprint string
 	Files                       []Source
 	MaxSendConcurrency          int
+	// Previous holds each source's high-water mark from earlier attempts.
+	Previous []int64
 }
 
 type FileState string
@@ -25,16 +27,18 @@ type FileResult struct {
 	File
 	State  FileState
 	Reason string
+	Bytes  int64
 }
 
 // Result contains metadata only. Send results preserve the original source order.
 // A terminal receive event transfers ownership of its Result to the consumer.
 type Result struct {
-	TaskID string
-	Kind   string
-	Files  []FileResult
-	Saved  int
-	Err    error
+	TaskID  string
+	Kind    string
+	Files   []FileResult
+	Saved   int
+	Err     error
+	Granted bool
 }
 
 func (r *Result) Release() { *r = Result{} }

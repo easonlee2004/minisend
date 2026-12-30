@@ -127,6 +127,7 @@ func (e *Engine) send(ctx context.Context, req Transfer, r *Result, emit func(Ev
 			r.Files[i].State = Unsent
 		}
 	}
+	r.Granted = true
 	emit(Event{Kind: "granted", Count: len(queue), Total: m.total})
 	err = dispatch(ctx, limit, queue, r, func(i int) error {
 		f := &r.Files[i]
@@ -143,7 +144,14 @@ func (e *Engine) send(ctx context.Context, req Transfer, r *Result, emit func(Ev
 		}()
 		q := url.Values{"sessionId": {g.ID}, "fileId": {f.ID}, "token": {g.Tokens[f.ID]}}
 		body := &uploadReader{Reader: io.LimitReader(src, f.Size), meter: m}
+		if i < len(req.Previous) {
+			body.previous = req.Previous[i]
+		}
 		err = call(ctx, c, req.Target, "upload?"+q.Encode(), body, f.Size, nil)
+		f.Bytes = body.sent.Load()
+		if err == nil {
+			m.add(0, 0, 1)
+		}
 		var status *statusError
 		if err != nil && !errors.As(err, &status) && body.sent.Load() == f.Size {
 			f.State = Unknown
@@ -159,15 +167,16 @@ func (e *Engine) send(ctx context.Context, req Transfer, r *Result, emit func(Ev
 
 type uploadReader struct {
 	io.Reader
-	meter *meter
-	sent  atomic.Int64
+	meter    *meter
+	sent     atomic.Int64
+	previous int64
 }
 
 func (r *uploadReader) Read(b []byte) (int, error) {
 	n, err := r.Reader.Read(b)
 	if n > 0 {
-		r.sent.Add(int64(n))
-		r.meter.Write(b[:n])
+		end := r.sent.Add(int64(n))
+		r.meter.add(int64(n), min(int64(n), max(0, end-r.previous)), 0)
 	}
 	return n, err
 }
