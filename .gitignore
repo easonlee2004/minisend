@@ -9,3 +9,6 @@ coverage.out
 *.pem
 *.key
 *.part
+
+# 本地使用的发布说明模板
+/.github/RELEASE_TEMPLATE.md
