@@ -8,6 +8,7 @@ import (
 	"io"
 	"minisend/packages/core"
 	"minisend/packages/platform"
+	"minisend/packages/transfer"
 	"net"
 	"net/netip"
 	"os"
@@ -94,13 +95,22 @@ func (n *Node) emit(e core.Event) {
 		}
 		n.mu.Unlock()
 	}
+	var report *transfer.Report
+	if e.Result != nil {
+		r := transfer.Receive(e.Result)
+		report = &r
+	}
 	data, _ := json.Marshal(struct {
+		Report                                         *transfer.Report
+		Unique                                         int64
+		Speed                                          float64
+		Saved                                          int
 		Task, Direction, Kind, Peer, Name, Pin, Origin string
 		Millis                                         int64
 		Bytes, Total                                   int64
 		Count                                          int
 		Files                                          []core.File
-	}{e.TaskID, e.Direction, e.Kind, e.Peer, e.Name, e.Fingerprint, e.Origin, e.Elapsed.Milliseconds(), e.Bytes, e.Total, e.Count, e.Files})
+	}{report, e.Unique, e.Speed, e.Saved, e.TaskID, e.Direction, e.Kind, e.Peer, e.Name, e.Fingerprint, e.Origin, e.Elapsed.Milliseconds(), e.Bytes, e.Total, e.Count, e.Files})
 	n.listener.OnEvent(string(data))
 }
 
