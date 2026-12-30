@@ -47,3 +47,36 @@ func TestVersion(t *testing.T) {
 		t.Fatal("changed")
 	}
 }
+
+func TestFileReplacedDuringApproval(t *testing.T) {
+	path := t.TempDir() + "/x"
+	if err := os.WriteFile(path, []byte("a"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	b := New([]Input{{Name: "x", Size: 1}})
+	src, err := b.source(0, func(int) (string, string, error) { return Disk(path) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(path, path+".old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("b"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if f, err := src.Open(); err == nil {
+		f.Close()
+		t.Fatal("opened replacement file")
+	}
+}
+func TestUnknownSurvivesFailedRetry(t *testing.T) {
+	b := New([]Input{{Name: "x", Size: 4}})
+	for _, state := range []core.FileState{core.Unknown, core.Failed, core.Unsent} {
+		row := b.rows[0]
+		row.State = state
+		b.merge([]int{0}, core.Result{Granted: true, Files: []core.FileResult{row}})
+		if b.rows[0].CanResend(false) || !b.finish(t.Context(), nil).Unknown {
+			t.Fatal(b.rows)
+		}
+	}
+}

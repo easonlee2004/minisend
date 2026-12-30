@@ -5,6 +5,7 @@ package transfer
 import (
 	"context"
 	"errors"
+	"io"
 	"minisend/packages/core"
 	"minisend/packages/platform"
 	"os"
@@ -114,6 +115,27 @@ func (b *Batch) source(i int, resolve Resolve) (core.Source, error) {
 	if f.Size >= 0 && f.Size != s.Size {
 		return core.Source{}, errors.New("文件大小已变化")
 	}
+	// The peer can take minutes to approve. Check the opened handle again
+	// to catch a replacement between preparing the offer and uploading.
+	info, err := os.Stat(path)
+	if err != nil {
+		return core.Source{}, err
+	}
+	s.Open = func() (io.ReadCloser, error) {
+		if current, err := os.Lstat(path); err != nil || !current.Mode().IsRegular() {
+			return nil, errors.New("文件已移除或替换")
+		}
+		handle, err := os.Open(path)
+		if err != nil {
+			return nil, err
+		}
+		actual, err := handle.Stat()
+		if err != nil || !os.SameFile(info, actual) || actual.Size() != info.Size() || !actual.ModTime().Equal(info.ModTime()) {
+			handle.Close()
+			return nil, errors.New("确认期间文件已变化")
+		}
+		return handle, nil
+	}
 	reader, err := s.Open()
 	if err != nil {
 		return core.Source{}, errors.New("无法读取文件")
@@ -185,6 +207,10 @@ func (b *Batch) merge(indices []int, result core.Result) {
 		old := &b.rows[indices[j]]
 		next.ID = old.ID
 		next.Bytes = max(old.Bytes, next.Bytes)
+		// A later failure cannot resolve an earlier missing acknowledgement.
+		if old.State == core.Unknown && (next.State == core.Failed || next.State == core.Unsent) {
+			next.State = core.Unknown
+		}
 		if next.State == core.Saved {
 			next.Bytes = next.Size
 		}
