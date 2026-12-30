@@ -287,3 +287,19 @@ func TestQueueAndRetry(t *testing.T) {
 		t.Fatal(s)
 	}
 }
+
+func TestOfflineQueueRequiresFreshConsent(t *testing.T) {
+	c := testController(t)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.remember("old", "A", strings.Repeat("a", 64))
+	c.remember("next", "B", strings.Repeat("b", 64))
+	for _, addr := range []string{"old", "next"} {
+		c.queue = append(c.queue, &job{peer: c.addresses[addr], batch: transfer.New([]transfer.Input{{Name: "file", Size: 1}}), card: Task{ID: addr, Record: Record{Direction: "send"}}})
+	}
+	c.remember("old", "replacement", strings.Repeat("c", 64))
+	c.remember("old", "A", strings.Repeat("a", 64))
+	if len(c.queue) != 1 || c.queue[0].card.ID != "next" || len(c.State.Exceptions) != 1 || !c.State.Exceptions[0].Retryable || c.State.Exceptions[0].ID != "old" {
+		t.Fatal(c.State)
+	}
+}

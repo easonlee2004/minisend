@@ -218,7 +218,24 @@ internal class TransferModel(val service: TransferService, val scope: CoroutineS
     }
 
     private var networkEpoch = 0
-    fun clearDevices() { networkEpoch++; peers.clear(); selected=null }
+    fun clearDevices() {
+        networkEpoch++
+        peers.clear()
+        selected=null
+        invalidateOffline()
+    }
+
+    private fun invalidateOffline() {
+        val online=peers.values.map { it.pin }.toSet()
+        tasks.values.filter { it.queued }.forEach { t ->
+            val b=batches[t.id] ?: return@forEach
+            if(b.peer.pin in online)return@forEach
+            val why="目标离线或身份已变化，请重新确认"
+            val original=b.previous ?: t.copy(issues=b.files.map { Issue(it.path,"unsent",why) })
+            b.previous=null
+            finish(original.copy(ended=false,order=0,retryable=true,reason=why),"目标离线",false)
+        }
+    }
     fun networkChanged() {
         clearDevices()
         val epoch = networkEpoch
@@ -243,10 +260,12 @@ internal class TransferModel(val service: TransferService, val scope: CoroutineS
                 val found = Peer(endpoint,d.getString("alias"),d.getString("fingerprint"),d.optString("deviceType"))
                 if (selected?.address == endpoint && selected?.pin != found.pin) selected=null
                 peers[endpoint] = found
+                invalidateOffline()
                 if (choose) selected=found
             } catch (e: Exception) {
                 if (node == server && epoch == networkEpoch && (choose || peers[endpoint]?.pin == pin)) {
                     peers.remove(endpoint)
+                    invalidateOffline()
                     if (selected?.address == endpoint) { selected=null; message="目标离线，请重新选择" }
                     else if (choose) message="无法连接，请检查 IP 和端口"
                 }
@@ -470,6 +489,7 @@ internal class TransferModel(val service: TransferService, val scope: CoroutineS
                 val result=report.getString("Status")
                 if(final.reason.contains("目标离线") && peers[target.address]==target){
                     peers.remove(target.address)
+                    invalidateOffline()
                     if(selected==target)selected=null
                 }
                 finish(final,result,result=="已完成" || result=="已跳过" ||

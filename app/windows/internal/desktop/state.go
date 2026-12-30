@@ -14,6 +14,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -190,7 +191,7 @@ func (c *Controller) Clear(index int, when string) error {
 	c.changed()
 	return nil
 }
-func (c *Controller) finish(t *Task, result string) {
+func (c *Controller) record(t *Task, result string) {
 	r := t.Record
 	r.When = time.Now()
 	r.Result = result
@@ -202,14 +203,17 @@ func (c *Controller) finish(t *Task, result string) {
 		}
 	}
 	c.State.History = history
-	if r.Direction == "receive" && (result == "失败" || result == "部分完成" || result == "超时" || result == "对方已取消") {
-		t.Record = r
-		c.State.Exceptions = append(c.State.Exceptions, *t)
-	}
 	if err := c.save("history", c.State.History); err != nil {
 		c.State.Problem = err.Error()
 	}
-	if r.Direction == "send" {
+}
+func (c *Controller) finish(t *Task, result string) {
+	c.record(t, result)
+	if t.Direction == "receive" && (result == "失败" || result == "部分完成" || result == "超时" || result == "对方已取消") {
+		t.Record = c.State.History[0]
+		c.State.Exceptions = append(c.State.Exceptions, *t)
+	}
+	if t.Direction == "send" {
 		c.State.Send = nil
 		c.cancelSend = nil
 	} else {
@@ -244,9 +248,9 @@ func (c *Controller) event(v core.Event) {
 	if t == nil || (t.attempt != "" && t.attempt != v.TaskID) || (t.attempt == "" && t.ID != v.TaskID) {
 		return
 	}
-	if v.Result != nil && v.Direction == "receive" {
+	if v.Direction == "receive" && (v.Result != nil || slices.Contains([]string{"completed", "partial", "skipped", "timeout", "cancelled", "failed"}, v.Kind)) {
 		report := transfer.Receive(v.Result)
-		if len(v.Result.Files) > 0 {
+		if v.Result != nil && len(v.Result.Files) > 0 {
 			t.apply(report)
 		}
 		result := map[string]string{"completed": "已完成", "failed": "失败", "timeout": "超时", "cancelled": "已取消", "partial": "部分完成", "skipped": "已跳过"}[v.Kind]
@@ -281,26 +285,7 @@ func (c *Controller) event(v core.Event) {
 	case "sending", "receiving":
 		t.File = v.Name
 		t.Result = "传输中"
-	case "completed", "timeout", "failed", "cancelled":
-		if v.Direction == "receive" {
-			result := map[string]string{"completed": "已完成", "failed": "失败", "timeout": "超时", "cancelled": "已取消"}[v.Kind]
-			if v.Kind != "completed" && v.Count > 0 {
-				result = "部分完成"
-			}
-			c.finish(t, result)
-		}
-	case "partial":
-		if v.Direction == "receive" {
-			c.finish(t, "部分完成")
-		} else {
-			t.Result = "部分完成"
-		}
-	case "skipped":
-		if v.Direction == "receive" {
-			c.finish(t, "已跳过")
-		} else {
-			t.Result = "已跳过"
-		}
+
 	}
 	c.changed()
 }

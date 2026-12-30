@@ -45,6 +45,18 @@ func (c *Controller) rebuild() {
 	}
 	sort.Slice(list, func(i, j int) bool { return list[i].Addr < list[j].Addr })
 	c.State.Peers = list
+	// An observed outage invalidates consent even if the device comes back
+	// before the current transfer finishes.
+	c.queue = slices.DeleteFunc(c.queue, func(j *job) bool {
+		if p, ok := byID[j.peer.Key]; ok && p.Online {
+			return false
+		}
+		j.card.apply(j.batch.Offline())
+		j.card.Result = "目标离线"
+		c.restore(j)
+		c.record(&j.card, j.card.Result)
+		return true
+	})
 	c.changed()
 }
 func (c *Controller) Refresh() {

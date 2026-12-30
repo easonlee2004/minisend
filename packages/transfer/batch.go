@@ -59,7 +59,11 @@ func summarize(rows []core.FileResult, granted bool) Report {
 		if f.State != unavailable {
 			r.Count++
 			r.Total += f.Size
-			r.Bytes += f.Bytes
+			if f.State == core.Saved {
+				r.Bytes += f.Size
+			} else {
+				r.Bytes += f.Bytes
+			}
 		}
 		if f.State == core.Saved {
 			r.Saved++
@@ -122,10 +126,17 @@ func (b *Batch) source(i int, resolve Resolve) (core.Source, error) {
 	return s, nil
 }
 
+func (b *Batch) Offline() Report {
+	return b.finish(context.Background(), Offline)
+}
+
 func (b *Batch) Run(ctx context.Context, e *core.Engine, task, target, pin string, limit int, unknown bool, resolve Resolve) Report {
 	probe, stop := context.WithTimeout(ctx, 3*time.Second)
 	d, err := e.ProbePinned(probe, target, pin)
 	stop()
+	if ctx.Err() != nil {
+		return b.finish(ctx, ctx.Err())
+	}
 	if err != nil || !strings.EqualFold(strings.ReplaceAll(d.Fingerprint, ":", ""), pin) {
 		return b.finish(ctx, Offline)
 	}
