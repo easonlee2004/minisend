@@ -134,3 +134,43 @@ it("submits only checked IDs with a request-scoped policy", async () => {
     "skip",
   );
 });
+
+it("keeps nonempty groups visible and guards both retry actions", async () => {
+  const task = {
+    ID: "x",
+    Peer: "phone",
+    Direction: "send",
+    Total: 5,
+    Count: 1,
+    Bytes: 2,
+    Saved: 0,
+  };
+  state.Queue = [{ ...task, ID: "y", Result: "等待发送" }];
+  state.Exceptions = [
+    {
+      ...task,
+      Unknown: true,
+      Retryable: true,
+      Issues: [{ Name: "lost", State: "unknown", Reason: "disconnect" }],
+    },
+  ];
+  await open();
+  await wrapper.findAll("header button")[1].trigger("click");
+  expect(wrapper.findAll("h3").map((h) => h.text())).toEqual([
+    "等待队列 · 1",
+    "异常任务 · 1",
+  ]);
+  expect(wrapper.findAll("article")[0].text()).not.toContain("剩余");
+  const retry = wrapper
+    .findAll("button")
+    .filter((b) => b.text() === "一键重发");
+  expect(retry).toHaveLength(2);
+  await retry[1].trigger("click");
+  expect(runtime.ByName).not.toHaveBeenCalledWith(
+    "main.Bridge.Retry",
+    "x",
+    true,
+  );
+  await wrapper.get(".shade .primary").trigger("click");
+  expect(runtime.ByName).toHaveBeenCalledWith("main.Bridge.Retry", "x", true);
+});

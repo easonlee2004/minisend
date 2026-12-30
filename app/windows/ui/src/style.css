@@ -452,3 +452,17 @@ summary {
   margin-top: 24px;
   justify-content: flex-end;
 }
+
+.transfers h3 {
+  font-size: 14px;
+  margin: 16px 0 10px;
+  color: var(--blue);
+}
+.issue {
+  padding: 10px 0;
+  border-bottom: 1px solid var(--border);
+}
+.issue small {
+  display: block;
+  margin-top: 4px;
+}

@@ -36,8 +36,22 @@ type Rec = {
   Count: number;
   Total: number;
   When: string;
+  Saved: number;
+  Denied: number;
 };
-type Task = Rec & { ID: string; File: string; Bytes: number; Speed: number };
+type Task = Rec & {
+  ID: string;
+  File: string;
+  Bytes: number;
+  Speed: number;
+  Updated: number;
+  Remaining: number;
+  Retry: boolean;
+  Retryable: boolean;
+  Unknown: boolean;
+  Message: string;
+  Issues?: { State: string; Reason: string; Name: string }[];
+};
 type Config = {
   Name: string;
   Dir: string;
@@ -47,6 +61,7 @@ type Config = {
   View: string;
   Exit: boolean;
   Port: number;
+  Limit: number;
 };
 type State = {
   Version: number;
@@ -57,7 +72,8 @@ type State = {
   Send?: Task;
   Receive?: Task;
   History: Rec[];
-  Waiting: boolean;
+  Queue: Task[];
+  Exceptions: Task[];
   Problem: string;
   Offer?: {
     ID: string;
@@ -121,6 +137,61 @@ async function run(name: string, ...args: unknown[]) {
 const tasks = computed(() =>
   [s.value?.Send, s.value?.Receive].filter((x): x is Task => !!x),
 );
+const groups = computed(() =>
+  [
+    { name: "正在传输", items: tasks.value },
+    { name: "等待队列", items: s.value?.Queue ?? [] },
+    { name: "异常任务", items: s.value?.Exceptions ?? [] },
+  ].filter((g) => g.items.length),
+);
+const pending = ref(new Set<string>());
+const now = ref(Date.now());
+const tick = window.setInterval(() => (now.value = Date.now()), 1000);
+const labels: Record<string, string> = {
+  unknown: "结果未知",
+  failed: "失败",
+  unsent: "未发送",
+  blocked: "已跳过",
+  unavailable: "来源不可用",
+};
+function percent(t: Task) {
+  return t.Total
+    ? Math.min(100, Math.floor((100 * t.Bytes) / t.Total))
+    : t.Count
+      ? Math.floor((100 * t.Saved) / t.Count)
+      : 0;
+}
+function retry(t: Task) {
+  async function send(include: boolean) {
+    if (pending.value.has(t.ID)) return;
+    pending.value.add(t.ID);
+    try {
+      await run("Retry", t.ID, include);
+    } finally {
+      pending.value.delete(t.ID);
+    }
+  }
+  if (t.Unknown) {
+    confirmAction.value = {
+      text: "部分文件可能已送达，是否一并重发？可能产生重复文件。",
+      label: "包含未知项",
+      action: () => send(true),
+      other: t.Issues?.some((i) => ["failed", "unsent"].includes(i.State))
+        ? () => send(false)
+        : undefined,
+      otherLabel: "排除未知项",
+    };
+  } else void send(false);
+}
+function dequeue(t: Task) {
+  confirmAction.value = {
+    text: t.Retry ? "取消本次重发排队？" : "取消排队并将文件放回首页？",
+    label: t.Retry ? "取消重发" : "取消并放回清单",
+    action: () => run("Dequeue", t.ID, !t.Retry),
+    other: t.Retry ? undefined : () => run("Dequeue", t.ID, false),
+    otherLabel: "仅取消",
+  };
+}
 const target = computed(() =>
   s.value?.Peers?.find((p) => p.Key === s.value?.Target),
 );
@@ -235,7 +306,22 @@ const vPreview = {
     preview.unobserve(el);
   },
 };
-const confirmAction = ref<{ text: string; action: () => void }>();
+function changeLimit(e: Event) {
+  const input = e.target as HTMLInputElement;
+  if (!input.validity.valid) {
+    input.value = String(s.value!.Config.Limit);
+    error.value = "请输入 1 至 32 的整数";
+    return;
+  }
+  void apply("Limit", input.valueAsNumber);
+}
+const confirmAction = ref<{
+  text: string;
+  action: () => void;
+  label?: string;
+  otherLabel?: string;
+  other?: () => void;
+}>();
 function ask(text: string, action: () => void) {
   confirmAction.value = { text, action };
 }
@@ -245,6 +331,7 @@ onMounted(() => {
   window.addEventListener("keydown", key);
 });
 onUnmounted(() => {
+  window.clearInterval(tick);
   off();
   preview.disconnect();
   window.removeEventListener("keydown", key);
@@ -348,7 +435,7 @@ watch(
           }}<b v-if="i === 1 && tasks.length">{{ tasks.length }}</b></button
         ><small class="grow right">{{ s.Config.Name }}</small>
       </header>
-      <div v-if="s.Waiting" class="notice">传输结束后将退出</div>
+
       <div v-if="page === 0" class="workspace" data-file-drop-target>
         <aside>
           <div class="line">
@@ -491,9 +578,7 @@ watch(
             </div>
             <button
               class="primary"
-              :disabled="
-                !batch.length || !target?.Online || !!s.Send || s.Waiting
-              "
+              :disabled="!batch.length || !target?.Online"
               @click="
                 run('Send', s.Target).then((ok) => {
                   if (ok) {
@@ -534,7 +619,11 @@ watch(
               >{{ r.Direction === "send" ? "发送至" : "接收自" }} {{ r.Peer
               }}<small
                 >{{ new Date(r.When).toLocaleString() }} · {{ r.Count }} 个文件
-                · {{ size(r.Total) }}</small
+                · {{ size(r.Total) }}
+                <template v-if="r.Saved != null"
+                  >· 成功 {{ r.Saved }}/{{ r.Count }}
+                  <span v-if="r.Denied">· 未获准 {{ r.Denied }}</span></template
+                ></small
               ></span
             >{{ r.Result
             }}<button aria-label="移除记录" @click="run('Clear', i, r.When)">
@@ -543,51 +632,88 @@ watch(
           </div>
         </div>
         <div v-else class="scroll">
-          <div v-if="!tasks.length" class="empty">
+          <div v-if="!groups.length" class="empty">
             <Inbox />暂无进行中的传输
           </div>
-          <article v-for="t in tasks" :key="t.ID">
-            <div class="line">
-              <component
-                :is="t.Direction === 'send' ? ArrowUpFromLine : ArrowDownToLine"
-              /><strong class="grow"
-                >{{ t.Direction === "send" ? "发送至" : "接收自" }}
-                {{ t.Peer }}</strong
-              ><button
-                v-if="s.Offer?.ID === t.ID"
-                @click="run('OpenOffer', t.ID)"
-              >
-                查看请求</button
-              >{{ t.Result
-              }}<button
-                @click="
-                  ask('取消与 ' + t.Peer + ' 的传输？', () =>
-                    run('Cancel', t.ID),
-                  )
-                "
-              >
-                取消
-              </button>
-            </div>
-            <progress :value="t.Bytes" :max="t.Total || 1" />
-            <div class="line">
-              <small class="grow"
-                >{{ size(t.Bytes) }} / {{ size(t.Total) }} ·
-                {{ Math.floor((100 * t.Bytes) / (t.Total || 1)) }}%</small
-              ><small>{{
-                t.Speed
-                  ? size(t.Speed) +
-                    "/s · 剩余约 " +
-                    Math.ceil((t.Total - t.Bytes) / t.Speed) +
-                    " 秒"
-                  : "正在估算"
-              }}</small>
-            </div>
-            <details>
-              <summary>详情</summary>
-              {{ t.Count }} 个文件 · HTTPS · {{ t.File }}
-            </details>
-          </article>
+          <template v-for="g in groups" :key="g.name">
+            <h3>{{ g.name }} · {{ g.items.length }}</h3>
+            <article v-for="t in g.items" :key="t.ID">
+              <div class="line">
+                <component
+                  :is="
+                    t.Direction === 'send' ? ArrowUpFromLine : ArrowDownToLine
+                  "
+                />
+                <strong class="grow"
+                  >{{ t.Direction === "send" ? "发送至" : "接收自" }}
+                  {{ t.Peer }}</strong
+                >
+                <button
+                  v-if="s.Offer?.ID === t.ID"
+                  @click="run('OpenOffer', t.ID)"
+                >
+                  查看请求
+                </button>
+                <span
+                  >{{ t.Retry && g.name === "正在传输" ? "正在重发 · " : ""
+                  }}{{ t.Result }}</span
+                >
+                <button v-if="g.name === '等待队列'" @click="dequeue(t)">
+                  取消排队
+                </button>
+                <template v-else-if="g.name === '异常任务'">
+                  <button
+                    v-if="t.Retryable"
+                    class="primary"
+                    :disabled="pending.has(t.ID)"
+                    @click="retry(t)"
+                  >
+                    一键重发
+                  </button>
+                  <button @click="run('DismissTask', t.ID)">关闭</button>
+                </template>
+                <button
+                  v-else
+                  @click="
+                    ask('取消与 ' + t.Peer + ' 的传输？', () =>
+                      run('Cancel', t.ID),
+                    )
+                  "
+                >
+                  取消
+                </button>
+              </div>
+              <template v-if="g.name !== '等待队列'">
+                <progress :value="percent(t)" max="100" />
+                <div class="line">
+                  <small class="grow"
+                    >{{ percent(t) }}% · {{ size(t.Bytes) }} /
+                    {{ size(t.Total) }} · 成功 {{ t.Saved }}/{{ t.Count }}
+                    <span v-if="t.Denied">· 未获准 {{ t.Denied }}</span></small
+                  >
+                  <small v-if="t.Speed && now - t.Updated < 4000"
+                    >{{ size(t.Speed) }}/s · 剩余约
+                    {{ Math.ceil(t.Remaining / t.Speed) }} 秒</small
+                  >
+                </div>
+                <small>{{ t.Message || t.File }}</small>
+                <details v-if="t.Issues?.length">
+                  <summary>异常明细 · {{ t.Issues.length }}</summary>
+                  <div class="issue" v-for="item in t.Issues">
+                    <strong>{{ item.Name }}</strong
+                    ><small>{{ labels[item.State] }} · {{ item.Reason }}</small>
+                  </div>
+                  <button
+                    v-if="t.Retryable"
+                    :disabled="pending.has(t.ID)"
+                    @click="retry(t)"
+                  >
+                    一键重发
+                  </button>
+                </details>
+              </template>
+            </article>
+          </template>
         </div>
       </section>
       <div v-else class="workspace settings">
@@ -658,7 +784,23 @@ watch(
                 <option value="list">图文列表</option>
               </select></label
             >
-            <p>拖到设备后需确认发送。目标离线时保留待发清单。</p></template
+            <label class="entry"
+              >自动设置并发上限<input
+                type="checkbox"
+                :checked="!s.Config.Limit"
+                @change="apply('Limit', s.Config.Limit ? 0 : 4)"
+            /></label>
+            <label v-if="s.Config.Limit" class="entry"
+              >同时发送文件上限（1–32）<input
+                type="number"
+                min="1"
+                max="32"
+                step="1"
+                required
+                :value="s.Config.Limit"
+                @change="changeLimit($event)"
+            /></label>
+            <p>从下一批开始生效，实际并发数由核心自动调整。</p></template
           >
           <template v-if="cat === 2"
             ><label class="entry"
@@ -705,15 +847,23 @@ watch(
             @click="confirmAction = undefined"
             :ref="(el) => (el as HTMLButtonElement)?.focus()"
           >
-            返回</button
-          ><button
+            返回
+          </button>
+          <button
+            v-if="confirmAction.other"
+            @click="
+              confirmAction.other();
+              confirmAction = undefined;
+            "
+          >
+            {{ confirmAction.otherLabel }}</button><button
             class="primary"
             @click="
               confirmAction.action();
               confirmAction = undefined;
             "
           >
-            确认
+            {{ confirmAction.label || "确认" }}
           </button>
         </footer>
       </article>
