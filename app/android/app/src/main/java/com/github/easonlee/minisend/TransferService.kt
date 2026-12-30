@@ -13,6 +13,9 @@ import androidx.compose.runtime.*
 import kotlinx.coroutines.*
 import mobile.Mobile
 import mobile.Node
+import mobile.Shipment
+import org.json.JSONArray
+import java.util.UUID
 import org.json.JSONObject
 import java.io.File
 import java.net.NetworkInterface
@@ -103,10 +106,6 @@ class TransferService : Service() {
 
 internal data class Peer(val address: String, val name: String, val pin: String, val type:String)
 internal data class Offer(val id: String, val peer: String, val files: List<Pair<String,Source>>, val silent: Boolean)
-internal data class Task(val id: String, val send: Boolean, val peer: String, val count: Int,
-    val total: Long, val state: String, val bytes: Long = 0, val ms: Long = 0,
-    val file: String = "", val ended: Boolean = false, val reason: String = "")
-
 internal class TransferModel(val service: TransferService, val scope: CoroutineScope) {
     val prefs = service.getSharedPreferences("minisend", Context.MODE_PRIVATE)
     var alias by mutableStateOf(prefs.getString("name", "MiniSend Android")!!)
@@ -130,19 +129,33 @@ internal class TransferModel(val service: TransferService, val scope: CoroutineS
     val history = mutableStateListOf<String>()
     private var server: Node? = null
     private var host: Job? = null
-    private var outgoing: Job? = null
+    private data class Outgoing(val peer:Peer, val files:List<Source>, var shipment:Shipment?=null,
+        var previous:Task?=null, var includeUnknown:Boolean=false)
+    private val batches=mutableMapOf<String,Outgoing>()
+    private val historyIds=mutableListOf<String>()
+    private var sequence=0L
+    @Volatile private var cancelledWire=""
+    private var attempt=""
+    private var running=""
+    var limit by mutableIntStateOf(prefs.getInt("limit",0).takeIf { it in 0..32 } ?: 0)
+        private set
+    fun setConcurrency(value:Int) {
+        require(value in 0..32)
+        limit=value
+        prefs.edit().putInt("limit",value).apply()
+    }
     private var generation = 0
     private var restarting = false
     private val main = Handler(Looper.getMainLooper())
     private val localCancels = mutableSetOf<String>()
     val active get() = tasks.values.filterNot { it.ended }
-    val canSend get() = selected != null && files.isNotEmpty() && active.none { it.send } && !restarting
+    val canSend get() = selected != null && files.isNotEmpty() && server!=null && !restarting
     var loading by mutableIntStateOf(0)
     val staging = File(service.cacheDir, "receive").apply { mkdirs() }
 
     init {
         val records = org.json.JSONArray(prefs.getString("history","[]"))
-        repeat(records.length()) { history.add(records.getString(it)) }
+        repeat(records.length()) { history.add(records.getString(it));historyIds.add("") }
     }
 
     fun start() {
@@ -241,13 +254,22 @@ internal class TransferModel(val service: TransferService, val scope: CoroutineS
         }
     }
 
-    fun saveHistory() {
+    fun clearHistory() {
+        history.clear()
+        historyIds.clear()
+        saveHistory()
+    }
+
+    private fun saveHistory() {
         prefs.edit().putString("history",org.json.JSONArray(history.toList()).toString()).apply()
     }
 
     private fun finish(t: Task, result: String, auto: Boolean) {
         if (tasks[t.id]?.ended == true) return
-        tasks[t.id]=t.copy(state=result, ended=true)
+        tasks[t.id]=t.copy(state=result,ended=true,automatic=auto,retry=false,speed=0,file="")
+        val old=historyIds.indexOf(t.id)
+        if(old>=0) { history.removeAt(old);historyIds.removeAt(old) }
+        historyIds.add(0,t.id)
         localCancels.remove(t.id)
         val date = java.text.DateFormat.getDateTimeInstance().format(java.util.Date())
         val summary = when {
@@ -256,14 +278,19 @@ internal class TransferModel(val service: TransferService, val scope: CoroutineS
             else -> result
         }
         history.add(0, (if (t.send) "发送到 " else "接收自 ") + t.peer + " · " + summary +
-            "\n$date · " + t.count + " 个文件 · " + formatSize(t.total))
+            "\n$date · " + "成功 ${t.saved}/${t.count} · " + formatSize(t.total) +
+            if(t.denied>0)" · 未获准 ${t.denied}" else "")
         saveHistory()
-        if (auto) scope.launch { delay(3000); tasks.remove(t.id) }
+        if (!t.retryable || auto) batches.remove(t.id)
+        if (auto) scope.launch { delay(3000); dismiss(t.id) }
     }
 
     private fun event(e: JSONObject) {
         val kind=e.getString("Kind")
-        val id=e.getString("Task")
+        val wire=e.getString("Task")
+        val sending=e.optString("Direction")=="send"
+        if(sending && (wire!=attempt || running.isEmpty()))return
+        val id=if(sending) running else wire
         val name=e.getString("Name")
         val peer=e.getString("Peer")
         if (kind=="device") {
@@ -292,11 +319,17 @@ internal class TransferModel(val service: TransferService, val scope: CoroutineS
                 pending.files.sumOf { it.second.size },""),"请求超时",false)
             return
         }
-        val task=tasks[id] ?: return
-        if (task.ended) return
+        val current=tasks[id] ?: return
+        val task=e.optJSONObject("Report")?.takeIf { !sending && it.optInt("Count")+it.optInt("Denied")>0 }
+            ?.let { current.withReport(it) } ?: current
+        if (task.ended || task.queued) return
+        // A send is settled only by Shipment.run, never by the wire summary.
+        if(sending && kind !in listOf("waiting","granted","progress","sending"))return
         when(kind) {
-            "granted" -> tasks[id]=task.copy(count=e.getInt("Count"),total=e.getLong("Total"),state=if(task.send)"发送中" else "接收中")
-            "progress" -> tasks[id]=task.copy(bytes=e.getLong("Bytes"),ms=e.getLong("Millis"))
+            "waiting" -> tasks[id]=task.copy(state="等待对方确认")
+            "granted" -> tasks[id]=task.grant(e.getInt("Count"),e.getLong("Total"))
+            "progress" -> tasks[id]=task.advance(e.getLong("Unique"),e.getInt("Saved"),e.getDouble("Speed").toLong(),
+                e.getLong("Total")-e.getLong("Bytes"),android.os.SystemClock.elapsedRealtime())
             "sending","receiving" -> tasks[id]=task.copy(file=name)
             "error" -> tasks[id]=task.copy(reason=name)
             "completed" -> finish(task,"已完成",true)
@@ -323,7 +356,7 @@ internal class TransferModel(val service: TransferService, val scope: CoroutineS
             val list=request.files.filter { it.first in ids }
             if (list.isEmpty() || !node.accept(request.id,org.json.JSONArray(ids.toList()).toString(),
                     staging.path,Inbox(service,dir,conflict))) return
-            tasks[request.id]=Task(request.id,false,request.peer,list.size,list.sumOf { it.second.size },"准备接收")
+            tasks[request.id]=Task(request.id,false,request.peer,request.files.size,request.files.sumOf { it.second.size },"准备接收")
         } else node.reply(request.id,false)
         offer=null
         service.notifyRequest()
@@ -351,74 +384,131 @@ internal class TransferModel(val service: TransferService, val scope: CoroutineS
     }
 
     fun send() {
-        val node=server ?: return
         val target=selected ?: return
         if (!canSend || loading>0) return
         val batch=files.toList()
-        val id=java.util.UUID.randomUUID().toString()
-        val task=Task(id,true,target.name,batch.size,batch.sumOf { it.size.coerceAtLeast(0) },"准备发送")
-        tasks[id]=task
+        val id=UUID.randomUUID().toString()
+        batches[id]=Outgoing(target,batch)
+        tasks[id]=Task(id,true,target.name,batch.size,batch.sumOf { it.size.coerceAtLeast(0) },"").enqueue(++sequence)
+        files.clear()
+        checklistPath=""
         page=1
         historyTab=false
         checklist=false
-        outgoing=scope.launch {
+        pump()
+    }
+
+    fun dismiss(id:String) {
+        if(tasks[id]?.ended!=true)return
+        tasks.remove(id)
+        batches.remove(id)
+    }
+
+    fun retry(id:String,includeUnknown:Boolean) {
+        val t=tasks[id] ?: return
+        val batch=batches[id] ?: return
+        if(!t.ended || !t.retryable || !includeUnknown && !t.knownRetry)return
+        if(server==null || restarting){message="服务尚未就绪";return}
+        batch.previous=t
+        batch.includeUnknown=includeUnknown
+        tasks[id]=t.enqueue(++sequence)
+        pump()
+    }
+
+    fun dequeue(id:String,restore:Boolean) {
+        val batch=batches[id] ?: return
+        if(tasks[id]?.queued!=true){message="任务已离开等待队列";return}
+        batch.previous?.let { tasks[id]=it;batch.previous=null;return }
+        tasks.remove(id)
+        batches.remove(id)
+        if(!restore)return
+        val used=files.map { it.path.substringBefore('/') }.toMutableSet()
+        batch.files.groupBy { it.path.substringBefore('/') }.forEach { (root,items) ->
+            val next=uniquePath(root,used)
+            used.add(next)
+            items.forEach { files.add(it.copy(path=next+it.path.removePrefix(root))) }
+        }
+    }
+
+    private fun pump() {
+        val node=server ?: return
+        if(running.isNotEmpty() || !scope.isActive)return
+        val t=tasks.values.filter { it.queued }.minByOrNull { it.order }?.begin() ?: return
+        val batch=batches.getValue(t.id)
+        val target=peers.values.firstOrNull { it.pin==batch.peer.pin } ?: batch.peer
+        val cap=limit.toLong()
+        val wire=UUID.randomUUID().toString()
+        running=t.id
+        attempt=wire
+        tasks[t.id]=t
+        val previous=batch.previous
+        batch.previous=null
+        scope.launch {
             try {
-                withContext(Dispatchers.IO) { node.probe(target.address,target.pin) }
-            } catch (e: Exception) {
-                if (selected==target) selected=null
-                peers.remove(target.address)
-                finish(task,if(isActive)"目标离线或身份已改变" else "已取消",!isActive)
-                return@launch
-            }
-            try {
-                withContext(Dispatchers.IO) {
-                    val dir=File(service.cacheDir,id)
+                val report=withContext(Dispatchers.IO) {
+                    val dir=File(service.cacheDir,wire)
                     check(dir.mkdir())
                     try {
-
-                        for (file in batch) {
-                            val tmp=File(dir,file.path)
-                            check(tmp.canonicalPath.startsWith(dir.canonicalPath+"/"))
-                            tmp.parentFile?.mkdirs()
-                            check(tmp.createNewFile())
-                            checkNotNull(service.contentResolver.openInputStream(file.uri)).use { input ->
-                                tmp.outputStream().use { out ->
-                                    val buf=ByteArray(65536)
-                                    while (true) {
-                                        ensureActive()
-                                        val n=input.read(buf)
-                                        if (n<0) break
-                                        out.write(buf,0,n)
-                                    }
+                        val shipment=batch.shipment ?: Mobile.newShipment(JSONArray(batch.files.map {
+                            JSONObject().put("Name",it.path).put("Size",it.size)
+                        }).toString()).also { batch.shipment=it }
+                        val result=shipment.run(node,wire,target.address,target.pin,cap,batch.includeUnknown) { index ->
+                            fun checkStage() {
+                                ensureActive()
+                                if(cancelledWire==wire) {
+                                    node.cancelSend(wire)
+                                    throw CancellationException("已取消")
                                 }
                             }
-                            if (file.size>=0) check(file.size==tmp.length()) { "文件已变化" }
-
+                            checkStage()
+                            service.contentResolver.stage(batch.files[index.toInt()],dir,::checkStage)
                         }
-                        withContext(Dispatchers.Main) { tasks[id]=task.copy(state="等待对方接收") }
-                        ensureActive()
-                        node.sendBatch(id,target.address,target.pin,org.json.JSONArray(dir.listFiles()!!.map { it.path }).toString())
+                        JSONObject(result)
                     } finally { dir.deleteRecursively() }
                 }
-            } catch (e: Exception) {
-                val local=id in localCancels || !isActive
-                finish(tasks[id] ?: task,when {
-                    local -> "已取消"
-                    e.message?.contains("403")==true -> "对方拒绝或授权失效"
-                    e.message?.contains("409")==true -> "对方忙或传输中断"
-                    else -> "发送失败 · "+e.message
-                },local)
+                val final=t.withReport(report)
+                val result=report.getString("Status")
+                if(final.reason.contains("目标离线") && peers[target.address]==target){
+                    peers.remove(target.address)
+                    if(selected==target)selected=null
+                }
+                finish(final,result,result=="已完成" || result=="已跳过" ||
+                    result=="已取消" && !final.unknown && !t.retry)
+            } catch(e:CancellationException) {
+                throw e
+            } catch(e:Exception) {
+                finish(previous ?: t.copy(reason=e.message.orEmpty(),retryable=true,
+                    issues=batch.files.map { Issue(it.path,"unsent","无法准备文件") }),"发送失败",false)
+            } finally {
+                running=""
+                attempt=""
+                pump()
             }
         }
     }
 
     fun cancel(task: Task) {
+        if(task.ended || task.queued)return
         localCancels.add(task.id)
-        if (task.send) {
-            outgoing?.cancel()
-            server?.cancelSend(task.id)
+        if(task.send) {
+            if(task.id==running){
+                cancelledWire=attempt
+                server?.cancelSend(attempt)
+            }
         } else scope.launch(Dispatchers.IO) { server?.cancelReceive(task.id) }
     }
+}
+
+private fun Task.withReport(report:JSONObject):Task {
+    val list=report.optJSONArray("Issues") ?: JSONArray()
+    return copy(saved=report.getInt("Saved"),denied=report.getInt("Denied"),
+        count=report.getInt("Count"),total=report.getLong("Total"),
+        bytes=if(send)report.getLong("Bytes") else bytes,
+        retryable=send && report.getBoolean("Retryable"),granted=report.getBoolean("Granted"),
+        reason=report.optString("Message").ifEmpty { reason },issues=List(list.length()){
+            val item=list.getJSONObject(it)
+            Issue(item.getString("Name"),item.getString("State"),item.getString("Reason"))
+        })
 }
 
 internal fun formatSize(n: Long): String = when {

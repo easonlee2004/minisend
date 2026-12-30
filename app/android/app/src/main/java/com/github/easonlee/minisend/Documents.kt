@@ -201,3 +201,27 @@ internal class Inbox(context: Context, private val tree: String, private val pol
         if (backup) runCatching { resolver.delete(old!!, null, null) }
     }
 }
+
+// Reopen the original URI on each attempt. Compare the staged content even
+// when a provider reports no size or a replacement has the same length.
+internal fun ContentResolver.stage(source:Source,dir:File,checkActive:()->Unit):String {
+    val tmp=File(dir,source.path)
+    check(tmp.canonicalPath.startsWith(dir.canonicalPath+"/"))
+    tmp.parentFile?.mkdirs()
+    check(tmp.createNewFile())
+    val digest=java.security.MessageDigest.getInstance("SHA-256")
+    checkNotNull(openInputStream(source.uri)) { "文件不可用" }.use { input ->
+        tmp.outputStream().use { out ->
+            val buf=ByteArray(65536)
+            while(true) {
+                checkActive()
+                val n=input.read(buf)
+                if(n<0)break
+                digest.update(buf,0,n)
+                out.write(buf,0,n)
+            }
+        }
+    }
+    return org.json.JSONObject().put("Path",tmp.path)
+        .put("Stamp",android.util.Base64.encodeToString(digest.digest(),android.util.Base64.NO_WRAP)).toString()
+}

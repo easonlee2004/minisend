@@ -453,6 +453,12 @@ private fun Options(label:String,choices:List<String>,current:Int,select:(Int)->
 @Composable private fun ColumnScope.Transfers(m:TransferModel) {
     var clear by remember {mutableStateOf(false)}
     var cancel by remember {mutableStateOf<Task?>(null)}
+    var details by remember {mutableStateOf<Task?>(null)}
+    var risk by remember {mutableStateOf<Task?>(null)}
+    fun resend(t:Task) {
+        details=null
+        if(t.unknown)risk=t else m.retry(t.id,false)
+    }
     Heading("传输") {
         if(m.historyTab && m.history.isNotEmpty()) TextButton(onClick={clear=true}){Text("清空全部",color=colors.error)}
     }
@@ -467,35 +473,73 @@ private fun Options(label:String,choices:List<String>,current:Int,select:(Int)->
         }
     } else LazyColumn(Modifier.weight(1f),contentPadding=PaddingValues(vertical=12.dp),verticalArrangement=gap) {
         if(m.tasks.isEmpty())item {Sub("暂无进行中的传输")}
-        items(m.tasks.values.sortedBy { it.ended },key={it.id}){ t->
-            Surface(shape=rounded) {
-                Column(Modifier.fillMaxWidth().padding(15.dp),verticalArrangement=gap) {
-                    Info((if(t.send)"↑ 发送到 " else "↓ 接收自 ")+t.peer,t.count.toString()+" 个文件 · "+formatSize(t.total))
-                    Text(t.state,color=colors.primary,fontWeight=FontWeight.Medium)
-                    if(!t.ended && t.total>0 && t.bytes>0){
-                        val progress=(t.bytes.toFloat()/t.total).coerceIn(0f,1f)
-                        LinearProgressIndicator(progress={progress},modifier=Modifier.fillMaxWidth(),
-                            color=if(t.send)blue else Color(0xff208669))
-                        val rate=t.bytes*1000/t.ms.coerceAtLeast(1)
-                        Sub((progress*100).toInt().toString()+"% · "+formatSize(t.bytes)+" · "+formatSize(rate)+
-                            "/s · 剩余 "+(t.total-t.bytes).coerceAtLeast(0)/rate.coerceAtLeast(1)+" 秒")
-                    }
-                    Row(verticalAlignment=Alignment.CenterVertically) {
-                        Text(t.file,Modifier.weight(1f),maxLines=1,overflow=TextOverflow.Ellipsis,fontSize=13.sp)
-                        TextButton(onClick={if(t.ended)m.tasks.remove(t.id) else cancel=t}) {
-                            Text(if(t.ended)"关闭" else if(t.send)"取消发送" else "取消接收",color=colors.error)
+        taskGroups(m.tasks.values).forEach { (label,rows) ->
+            item { Text(label+" · "+rows.size,color=colors.primary,fontWeight=FontWeight.Medium) }
+            items(rows,key={it.id}) { t ->
+                Surface(shape=rounded) {
+                    Column(Modifier.fillMaxWidth().padding(15.dp),verticalArrangement=gap) {
+                        Info((if(t.send)"↑ 发送到 " else "↓ 接收自 ")+t.peer,t.count.toString()+" 个文件 · "+formatSize(t.total))
+                        Text((if(t.retry && !t.queued)"正在重发 · " else "")+t.state,color=colors.primary,fontWeight=FontWeight.Medium)
+                        if(!t.queued) {
+                            LinearProgressIndicator(progress={t.progress},modifier=Modifier.fillMaxWidth(),
+                                color=if(t.send)blue else Color(0xff208669))
+                            Sub((t.progress*100).toInt().toString()+"% · 成功 "+t.saved+"/"+t.count+
+                                if(t.denied>0)" · 未获准 "+t.denied else "")
+                            var fresh by remember(t.updated) { mutableStateOf(android.os.SystemClock.elapsedRealtime()-t.updated<4000) }
+                            if(t.speed>0 && fresh) {
+                                LaunchedEffect(t.updated) {
+                                    kotlinx.coroutines.delay((t.updated+4000-android.os.SystemClock.elapsedRealtime()).coerceAtLeast(0))
+                                    fresh=false
+                                }
+                                Sub(formatSize(t.speed)+"/s · 剩余约 "+kotlin.math.ceil(t.left.toDouble()/t.speed).toLong()+" 秒")
+                            }
+                            if(t.reason.isNotEmpty() || t.file.isNotEmpty())Sub(t.reason.ifEmpty { t.file })
+                        }
+                        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.End) {
+                            if(t.ended && t.issues.isNotEmpty())TextButton(onClick={ details=t }){Text("异常明细")}
+                            if(t.retryable)TextButton(onClick={ resend(t) }){Text("一键重发")}
+                            TextButton(onClick={if(t.ended)m.dismiss(t.id) else cancel=t}) {
+                                Text(when { t.ended->"关闭";t.queued->"取消排队";t.send->"取消发送";else->"取消接收" },color=colors.error)
+                            }
                         }
                     }
                 }
             }
         }
     }
+    details?.let { t ->
+        AlertDialog(onDismissRequest={details=null},title={Text("异常明细 · "+t.issues.size)},text={
+            LazyColumn(Modifier.heightIn(max=400.dp),verticalArrangement=gap) {
+                items(t.issues) { issue ->
+                    Column { Text(issue.name);Text(issue.label+" · "+issue.reason,color=colors.error,fontSize=13.sp) }
+                }
+            }
+        },dismissButton={ TextButton(onClick={details=null}){Text("返回")} },
+            confirmButton={ if(t.retryable)TextButton(onClick={resend(t)}){Text("一键重发")} })
+    }
+    risk?.let { t ->
+        AlertDialog(onDismissRequest={risk=null},title={Text("包含结果未知的文件？")},
+            text={Text("部分文件可能已送达。再次发送可能产生重复文件。")},
+            dismissButton={
+                Row {
+                    TextButton(onClick={risk=null}){Text("返回")}
+                    if(t.knownRetry)TextButton(onClick={risk=null;m.retry(t.id,false)}){Text("排除未知项")}
+                }
+            },confirmButton={TextButton(onClick={risk=null;m.retry(t.id,true)}){Text("包含未知项")}})
+    }
     if(clear) Confirm("清空全部历史？","仅删除传输摘要，已保存的文件不受影响。","清空",{clear=false}){
-        m.history.clear();m.saveHistory()
+        m.clearHistory()
     }
     cancel?.let { t ->
-        Confirm("取消传输？","保留已经完成的文件。","确认取消",{cancel=null}){
-            m.tasks[t.id]?.takeUnless { it.ended }?.let(m::cancel)
+        if(t.queued && !t.retry) AlertDialog(onDismissRequest={cancel=null},title={Text("取消排队？")},
+            text={Text("可以把本批文件追加到首页，已有文件将保留。")},
+            dismissButton={Row {
+                TextButton(onClick={cancel=null}){Text("返回")}
+                TextButton(onClick={cancel=null;m.dequeue(t.id,false)}){Text("仅取消")}
+            }},confirmButton={TextButton(onClick={cancel=null;m.dequeue(t.id,true)}){Text("取消并放回清单")}})
+        else if(t.queued) Confirm("取消重发排队？","保留原任务和异常明细。","取消重发",{cancel=null}){m.dequeue(t.id,false)}
+        else Confirm("取消传输？","保留已经完成的文件。","确认取消",{cancel=null}){
+            m.tasks[t.id]?.takeUnless { it.ended || it.queued }?.let(m::cancel)
         }
     }
 }
@@ -530,6 +574,12 @@ private fun Options(label:String,choices:List<String>,current:Int,select:(Int)->
             Setting("后台接收",m.status)
         }
         Section("发送"){
+            Row(verticalAlignment=Alignment.CenterVertically) {
+                Text("自动设置并发上限",Modifier.weight(1f))
+                Switch(checked=m.limit==0,onCheckedChange={m.setConcurrency(if(it)0 else 4)})
+            }
+            if(m.limit>0)Setting("并发上限（1–32）",m.limit.toString()){edit="并发上限"}
+            Sub("从下一批开始生效，实际并发数由核心自动调整。")
             Options("清单视图",listOf("图文列表","缩略图网格"),if(m.grid)1 else 0){
                 m.grid=it==1;m.prefs.edit().putBoolean("grid",m.grid).apply()
             }
@@ -556,7 +606,11 @@ private fun Options(label:String,choices:List<String>,current:Int,select:(Int)->
             }
         }
     }
-    if(edit.isNotBlank()){
+    if(edit=="并发上限"){
+        Edit(edit,m.limit.toString(),{edit=""}){ text ->
+            validLimit(text)?.let { m.setConcurrency(it);true } ?: false
+        }
+    } else if(edit.isNotBlank()){
         val name=edit=="设备名称"
         Edit(edit,if(name)m.alias else m.port.toString(),{edit=""}){ value ->
             val port=if(name)m.port else value.toIntOrNull()?:0
