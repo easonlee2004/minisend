@@ -1,6 +1,8 @@
 package desktop
 
 import (
+	"strconv"
+
 	"bytes"
 	"minisend/packages/core"
 	"minisend/packages/transfer"
@@ -301,5 +303,58 @@ func TestOfflineQueueRequiresFreshConsent(t *testing.T) {
 	c.remember("old", "A", strings.Repeat("a", 64))
 	if len(c.queue) != 1 || c.queue[0].card.ID != "next" || len(c.State.Exceptions) != 1 || !c.State.Exceptions[0].Retryable || c.State.Exceptions[0].ID != "old" {
 		t.Fatal(c.State)
+	}
+}
+
+func TestSharedProgress(t *testing.T) {
+	data, err := os.ReadFile("../../../../packages/transfer/testdata/progress.csv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n")[1:] {
+		var x []int
+		for _, f := range strings.Split(strings.TrimSpace(line), ",") {
+			n, err := strconv.Atoi(f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			x = append(x, n)
+		}
+		task := &Task{ID: "a", Record: Record{Count: x[0]}}
+		c := Controller{State: State{Send: task}}
+		grant := func(count, size int) {
+			c.event(core.Event{Direction: "send", TaskID: "a", Kind: "granted", Count: count, Total: int64(size)})
+		}
+		grant(x[1], x[2])
+		task.baseBytes = int64(x[3])
+		task.baseSaved = x[4]
+		grant(x[5], x[6])
+		c.event(core.Event{Direction: "send", TaskID: "a", Kind: "progress", Unique: int64(x[7]), Saved: x[8]})
+		if task.Bytes != int64(x[9]) || task.Saved != x[10] || task.Denied != x[11] || task.Total != int64(x[2]) || task.Count != x[1] {
+			t.Fatal(line, task)
+		}
+	}
+}
+
+func TestExitDropsQueue(t *testing.T) {
+	c := testController(t)
+	cfg := c.Snapshot().Config
+	for _, value := range []int{-1, 33, 1, 32, 0} {
+		cfg.Limit = value
+		err := c.Configure(cfg)
+		if (err == nil) != (value >= 0 && value <= 32) {
+			t.Fatal(value, err)
+		}
+	}
+	c.mu.Lock()
+	c.queue = []*job{{card: Task{ID: "pending"}}}
+	c.mu.Unlock()
+	c.Close()
+	if len(c.Snapshot().Queue) != 0 {
+		t.Fatal("queue survived exit")
+	}
+	restarted, err := New(c.dir)
+	if err != nil || len(restarted.Snapshot().Queue) != 0 {
+		t.Fatal(err)
 	}
 }

@@ -32,6 +32,20 @@ class TransferTaskTest {
         assertTrue(taskGroups(emptyList()).isEmpty())
     }
 
+    @Test fun sharedProgress() {
+        java.io.File("../../../packages/transfer/testdata/progress.csv").readLines().drop(1).forEach { row ->
+            val x=row.split(",").map { it.toInt() }
+            val t=first.copy(count=x[0]).grant(x[1],x[2].toLong())
+                .copy(bytes=x[3].toLong(),saved=x[4],ended=true)
+                .enqueue(1).begin().grant(x[5],x[6].toLong()).advance(x[7].toLong(),x[8],0,0,0)
+            assertEquals(row,x[9].toLong(),t.bytes)
+            assertEquals(row,x[10],t.saved)
+            assertEquals(row,x[11],t.denied)
+            assertEquals(row,x[1],t.count)
+            assertEquals(row,x[2].toLong(),t.total)
+        }
+    }
+
     @Test fun concurrency() {
         assertEquals(32,validLimit("32"))
         assertEquals(1,validLimit("1"))

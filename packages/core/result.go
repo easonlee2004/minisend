@@ -1,6 +1,9 @@
 package core
 
-import "errors"
+import (
+	"errors"
+	"fmt"
+)
 
 // Transfer identifies one outbound batch. A zero limit selects the engine default.
 // Positive limits cap adaptive concurrency, with an engine ceiling of 32.
@@ -49,9 +52,11 @@ func (f FileResult) CanResend(includeUnknown bool) bool {
 
 // Resend builds a new offer, never retaining paths beyond the result lifetime.
 // The caller resolves fresh sources (including mobile URIs) by original ID.
+// The returned batch remains usable when individual resolution errors are joined.
 // Only pass includeUnknown after explicit confirmation of the duplicate risk.
 func (r Result) Resend(includeUnknown bool, resolve func(File) (Source, error)) ([]Source, error) {
 	var batch []Source
+	var skipped []error
 	for _, item := range r.Files {
 		if !item.CanResend(includeUnknown) {
 			continue
@@ -61,15 +66,17 @@ func (r Result) Resend(includeUnknown bool, resolve func(File) (Source, error)) 
 		}
 		src, err := resolve(item.File)
 		if err != nil {
-			return nil, err
+			skipped = append(skipped, fmt.Errorf("%s: %w", item.Name, err))
+			continue
 		}
 		if src.Open == nil || src.Size != item.Size || src.Name != item.Name || src.SHA != item.SHA {
-			return nil, errors.New("source changed")
+			skipped = append(skipped, fmt.Errorf("%s: source changed", item.Name))
+			continue
 		}
 		src.File = item.File
 		batch = append(batch, src)
 	}
-	return batch, nil
+	return batch, errors.Join(skipped...)
 }
 
 func (r *Result) summarize(kind string) {
